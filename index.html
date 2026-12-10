@@ -60,6 +60,7 @@ textarea{width:100%;margin-top:8px;padding:12px;border-radius:10px;border:1px so
 .toggles{display:flex;flex-direction:column;gap:4px;margin-top:12px}
 label.check{display:flex;align-items:center;gap:12px;margin:0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card2);color:var(--text);font-size:1rem;min-height:52px;cursor:pointer}
 label.check input{width:26px;height:26px;min-height:0;margin:0;accent-color:var(--accent);flex:none}
+label.check select{width:auto;flex:1;margin:0;min-height:44px}
 
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
@@ -167,11 +168,37 @@ label.check input{width:26px;height:26px;min-height:0;margin:0;accent-color:var(
         </label>
       </div>
       <div class="toggles">
-        <label class="check"><input type="checkbox" id="sfxToggle" checked> 🔊 SFX (whoosh + pop)</label>
+        <label class="check">🔊 SFX style
+          <select id="sfxStyle">
+            <option value="off">Off — no sound effects</option>
+            <option value="clean">Clean — whoosh + pop only</option>
+            <option value="hype" selected>Hype — whoosh, zoom in/out, riser, boom, ting, pop</option>
+          </select>
+        </label>
+        <label class="check">🎞 Filter
+          <select id="filterSelect">
+            <option value="none" selected>None — original colours</option>
+            <option value="vivid">Vivid — punchy colours</option>
+            <option value="warm">Warm — golden tones</option>
+            <option value="cool">Cool — blue tones</option>
+            <option value="cinematic">Cinematic — film look</option>
+            <option value="bw">Black &amp; White</option>
+            <option value="vintage">Vintage — faded retro</option>
+          </select>
+        </label>
+        <label class="check">🎨 Text style
+          <select id="textStyle">
+            <option value="hype" selected>Hype Yellow — bold yellow, thick outline</option>
+            <option value="clean">Clean White — normal weight, white</option>
+            <option value="pop">Colour Pop — bold, colours cycle per word</option>
+            <option value="neon">Neon Glow — bold cyan with glow</option>
+            <option value="boxed">Boxed — bold white on black box</option>
+          </select>
+        </label>
         <label class="check"><input type="checkbox" id="fxToggle" checked> ⚡ Zoom punch + flash on big moments</label>
-        <label class="check"><input type="checkbox" id="captionsToggle" checked> 💬 Word-by-word captions</label>
+        <label class="check"><input type="checkbox" id="captionsToggle" checked> 💬 Auto subtitles (word-by-word, English)</label>
       </div>
-      <p class="muted">Captions: type what is said in each clip's caption box below — words appear one at a time, timed to the voice.</p>
+      <p class="muted">Subtitles are automatic (English) — just type your title. First export downloads a ~40MB subtitle AI model, then it's cached. Typing words in a clip's caption box overrides the auto subtitles.</p>
     </div>
 
     <div class="card">
@@ -224,8 +251,7 @@ let videoFile = null;       // the chosen File
 let videoURL = null;
 let clips = [];             // { start, end, title }
 let manualStart = null, manualEnd = null;
-let audioCtx = null, mediaSource = null; // for export audio (created once per video element)
-let decodedAudioPromise = null; // cached decode of the source file (energy/captions/peaks)
+let audioCtx = null, mediaSource = null, masterGain = null; // export/capture audio graph (created once per video element)
 const sfxBuffers = {};          // decoded SFX, filled lazily
 
 /* Embedded SFX from the owner's own pack (trimmed, mono 64kbps):
@@ -387,10 +413,11 @@ function loadVideo(file) {
   videoURL = URL.createObjectURL(file);
   player.src = videoURL;
   player.classList.remove('hidden');
-  mediaSource = null; // audio graph must be rebuilt for the new source
-  decodedAudioPromise = null;
+  // NOTE: mediaSource/masterGain stay bound to the <video> element across
+  // files — createMediaElementSource may only be called once per element.
   player.onloadedmetadata = () => {
-    $('videoInfo').textContent = `${file.name} · ${fmtTime(player.duration)} long · ${player.videoWidth}×${player.videoHeight}`;
+    $('videoInfo').textContent = `${file.name} · ${fmtTime(player.duration)} long · ${player.videoWidth}×${player.videoHeight}` +
+      (canWholeFileDecode(8000) ? '' : ' · long/large video: clip export works, audio analysis uses light capture mode');
   };
 }
 $('dropzone').addEventListener('click', () => $('fileInput').click());
@@ -404,51 +431,215 @@ $('dropzone').addEventListener('drop', (e) => {
 });
 
 /* ================= find clips ================= */
-function getDecodedAudio() {
-  if (!decodedAudioPromise) {
-    decodedAudioPromise = (async () => {
-      const buf = await videoFile.arrayBuffer();
-      const ctx = new (window.AudioContext || window.webkitAudioContext)();
-      try { return await ctx.decodeAudioData(buf.slice(0)); }
-      finally { ctx.close(); }
-    })();
-    decodedAudioPromise.catch(() => { decodedAudioPromise = null; });
+/* ================= long-source-safe audio analysis =================
+   Whole-file decode is the crash on long/large sources: a 1-hour file
+   decoded at 8kHz stereo is ~230MB of Float32 PLUS the whole file as an
+   ArrayBuffer. So: estimate the decoded size first and only whole-file
+   decode when it fits a ~100MB budget. Beyond that, analyse just the clip
+   segment by capturing it through the audio graph while it plays (muted,
+   sped up for energy bins; real-time when samples are needed for Whisper).
+   Export itself (canvas recording of a short clip) is never blocked by
+   these analysis limits. */
+const DECODE_BUDGET_BYTES = 100 * 1024 * 1024;
+const WHOLE_FILE_MAX_BYTES = 300 * 1024 * 1024;
+function decodeEstimateBytes(sr) {
+  const d = Number(player.duration) || 0;
+  return d * sr * 2 * 4; // duration x sampleRate x stereo x Float32
+}
+function canWholeFileDecode(sr) {
+  return !!videoFile && videoFile.size <= WHOLE_FILE_MAX_BYTES &&
+    decodeEstimateBytes(sr) <= DECODE_BUDGET_BYTES;
+}
+
+/* One audio graph for the <video> element: mediaSource -> masterGain ->
+   speakers. Capture taps mediaSource directly; export adds a recording
+   destination. masterGain=0 mutes the speakers during silent capture. */
+function ensureAudioGraph() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (!mediaSource) {
+    mediaSource = audioCtx.createMediaElementSource(player);
+    masterGain = audioCtx.createGain();
+    masterGain.gain.value = 1;
+    mediaSource.connect(masterGain);
+    masterGain.connect(audioCtx.destination);
   }
-  return decodedAudioPromise;
+  return audioCtx;
+}
+
+function seekPlayer(t, timeoutMs) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => { if (done) return; done = true; player.removeEventListener('seeked', finish); resolve(); };
+    player.addEventListener('seeked', finish);
+    try { player.currentTime = t; } catch (e) { finish(); return; }
+    setTimeout(finish, timeoutMs); // large files can seek slowly; never hang
+  });
+}
+
+/* Box-average resample to 16kHz mono for Whisper (exact-ratio averaging is
+   a decent anti-alias filter at 48k->16k). Pads/trims to targetLen. */
+function resampleTo16k(raw, fromSr, targetLen) {
+  if (fromSr === 16000) {
+    const out = new Float32Array(targetLen);
+    out.set(raw.subarray(0, targetLen));
+    return out;
+  }
+  const ratio = fromSr / 16000;
+  const out = new Float32Array(targetLen);
+  for (let i = 0; i < targetLen; i++) {
+    const a = Math.floor(i * ratio);
+    const b = Math.min(raw.length, Math.max(a + 1, Math.floor((i + 1) * ratio)));
+    let sum = 0;
+    for (let j = a; j < b; j++) sum += raw[j];
+    out[i] = sum / Math.max(1, b - a);
+  }
+  return out;
+}
+
+/* Capture just the clip segment's audio through the graph (no whole-file
+   decode, works on 1-hour sources). rate>1 for fast energy-bin analysis;
+   rate=1 + collect=true when real samples are needed (Whisper).
+   Returns { bins: [{t,e}] 0.1s RMS, audio: Float32Array 16kHz | null }.
+   Throws on failure — callers degrade gracefully, never crash. */
+async function captureSegmentAudio(clip, { rate = 4, collect = false } = {}) {
+  ensureAudioGraph();
+  await audioCtx.resume();
+  if (audioCtx.state !== 'running') throw new Error('audio engine blocked by browser');
+  if (!audioCtx.createScriptProcessor) throw new Error('audio capture not supported in this browser');
+  const dur = Math.max(0.1, clip.end - clip.start);
+  const nBins = Math.max(1, Math.ceil(dur / 0.1));
+  const sums = new Float64Array(nBins), counts = new Uint32Array(nBins);
+  const chunks = collect ? [] : null;
+  let collected = 0;
+  const sr = audioCtx.sampleRate;
+  const proc = audioCtx.createScriptProcessor(4096, 2, 1);
+  const sink = audioCtx.createGain();
+  sink.gain.value = 0; // ScriptProcessor only runs when connected onwards
+  proc.onaudioprocess = (e) => {
+    const inBuf = e.inputBuffer, n = inBuf.length;
+    const L = inBuf.getChannelData(0);
+    const R = inBuf.numberOfChannels > 1 ? inBuf.getChannelData(1) : L;
+    const span = (n / sr) * rate; // media-seconds covered by this buffer
+    const startMedia = player.currentTime - span;
+    for (let i = 0; i < n; i += 4) { // every 4th sample is plenty for RMS
+      const v = (L[i] + R[i]) * 0.5;
+      const bi = Math.floor((startMedia + (i / sr) * rate - clip.start) / 0.1);
+      if (bi >= 0 && bi < nBins) { sums[bi] += v * v; counts[bi]++; }
+    }
+    if (collect) {
+      const mono = new Float32Array(n);
+      for (let i = 0; i < n; i++) mono[i] = (L[i] + R[i]) * 0.5;
+      chunks.push(mono);
+      collected += n;
+    }
+  };
+  const prevRate = player.playbackRate, prevPitch = player.preservesPitch;
+  try {
+    player.pause();
+    await seekPlayer(clip.start, 5000);
+    masterGain.gain.value = 0; // silent capture
+    mediaSource.connect(proc);
+    proc.connect(sink);
+    sink.connect(audioCtx.destination);
+    player.preservesPitch = false;
+    player.playbackRate = rate;
+    await player.play();
+    const deadline = Date.now() + (dur / rate + 15) * 1000;
+    await new Promise((resolve) => {
+      const iv = setInterval(() => {
+        if (player.currentTime >= clip.end - 0.02 || player.ended || Date.now() > deadline) {
+          clearInterval(iv); resolve();
+        }
+      }, 50);
+    });
+  } finally {
+    try { mediaSource.disconnect(proc); } catch (e) { /* already gone */ }
+    try { proc.disconnect(); sink.disconnect(); } catch (e) { /* already gone */ }
+    proc.onaudioprocess = null;
+    player.pause();
+    player.playbackRate = prevRate || 1;
+    player.preservesPitch = prevPitch !== false;
+    if (masterGain) masterGain.gain.value = 1;
+  }
+  let covered = 0;
+  for (let i = 0; i < nBins; i++) if (counts[i] > 0) covered++;
+  if (covered < nBins * 0.5) throw new Error('could not capture clip audio');
+  const bins = [];
+  let lastE = 0;
+  for (let i = 0; i < nBins; i++) {
+    const e = counts[i] ? Math.sqrt(sums[i] / counts[i]) : lastE;
+    lastE = e;
+    bins.push({ t: i * 0.1, e });
+  }
+  let audio = null;
+  if (collect) {
+    let raw = new Float32Array(collected), off = 0;
+    for (const c of chunks) { raw.set(c, off); off += c.length; }
+    chunks.length = 0;
+    audio = resampleTo16k(raw, sr, Math.round(dur * 16000));
+    raw = null;
+  }
+  return { bins, audio };
+}
+
+/* Whole-file decode at 8kHz, ONLY when the estimate fits the budget.
+   Callers keep only tiny computed bins; buffers are released promptly. */
+async function getDecodedAudio() {
+  if (!canWholeFileDecode(8000)) throw new Error('source too long/large to analyse in memory');
+  let buf = await videoFile.arrayBuffer();
+  try {
+    const ctx = new OfflineAudioContext(1, 1, 8000);
+    return await ctx.decodeAudioData(buf);
+  } finally { buf = null; }
 }
 
 async function audioEnergies() {
-  const audio = await getDecodedAudio();
-  const ch = audio.getChannelData(0);
-  const winSec = 0.5;
-  const winSize = Math.floor(audio.sampleRate * winSec);
-  const energies = [];
-  for (let i = 0; i + winSize <= ch.length; i += winSize) {
-    let sum = 0;
-    for (let j = 0; j < winSize; j += 97) { const v = ch[i + j]; sum += v * v; }
-    energies.push({ t: i / audio.sampleRate, e: sum });
-  }
-  return energies;
+  let audio = await getDecodedAudio();
+  try {
+    const ch = audio.getChannelData(0);
+    const winSec = 0.5;
+    const winSize = Math.floor(audio.sampleRate * winSec);
+    const energies = [];
+    for (let i = 0; i + winSize <= ch.length; i += winSize) {
+      let sum = 0;
+      for (let j = 0; j < winSize; j += 97) { const v = ch[i + j]; sum += v * v; }
+      energies.push({ t: i / audio.sampleRate, e: sum });
+    }
+    return energies;
+  } finally { audio = null; }
 }
 
 /* Fine-grained RMS energy (0.1s bins) inside one clip, times relative to
    clip start. Used for zoom/flash peak detection + caption timing.
-   Returns null when the audio cannot be decoded (callers fall back). */
-async function clipEnergyBins(clip) {
+   Short sources: 8kHz whole-file decode. Long sources: capture just the
+   segment at 4x (a 30s clip = ~8s). Returns null when unavailable —
+   export proceeds without peaks / with even-split caption timing. */
+async function clipEnergyBins(clip, onStatus) {
+  const dur = clip.end - clip.start;
+  if (canWholeFileDecode(8000)) {
+    let audio = null;
+    try {
+      audio = await getDecodedAudio();
+      const sr = audio.sampleRate;
+      const bin = Math.floor(sr * 0.1);
+      const from = Math.floor(clip.start * sr), to = Math.min(audio.length, Math.floor(clip.end * sr));
+      const chans = [];
+      for (let c = 0; c < Math.min(2, audio.numberOfChannels); c++) chans.push(audio.getChannelData(c));
+      const bins = [];
+      for (let i = from; i + bin <= to; i += bin) {
+        let sum = 0, n = 0;
+        for (const ch of chans) for (let j = 0; j < bin; j += 23) { const v = ch[i + j]; sum += v * v; n++; }
+        bins.push({ t: (i - from) / sr, e: Math.sqrt(sum / Math.max(1, n)) });
+      }
+      return bins.length ? bins : null;
+    } catch (e) { return null; }
+    finally { audio = null; }
+  }
+  if (dur > 180) return null; // capturing >3min segments is too slow to be useful
   try {
-    const audio = await getDecodedAudio();
-    const sr = audio.sampleRate;
-    const bin = Math.floor(sr * 0.1);
-    const from = Math.floor(clip.start * sr), to = Math.min(audio.length, Math.floor(clip.end * sr));
-    const chans = [];
-    for (let c = 0; c < Math.min(2, audio.numberOfChannels); c++) chans.push(audio.getChannelData(c));
-    const bins = [];
-    for (let i = from; i + bin <= to; i += bin) {
-      let sum = 0, n = 0;
-      for (const ch of chans) for (let j = 0; j < bin; j += 23) { const v = ch[i + j]; sum += v * v; n++; }
-      bins.push({ t: (i - from) / sr, e: Math.sqrt(sum / Math.max(1, n)) });
-    }
-    return bins.length ? bins : null;
+    onStatus?.('🎧 Analysing clip audio (long video)…');
+    const { bins } = await captureSegmentAudio(clip, { rate: 4 });
+    return bins;
   } catch (e) { return null; }
 }
 
@@ -462,10 +653,12 @@ function findPeaks(bins, dur) {
   });
   const sorted = [...sm].map(b => b.e).sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)] || 0;
-  const floor = Math.max(0.03, median * 1.25);
+  const floor = Math.max(0.035, median * 1.4); // quiet/constant clips get no random punches
   const cands = sm.filter((b, i) =>
     b.t >= 0.3 && b.t <= dur - 0.35 && b.e >= floor &&
-    b.e >= (sm[i - 1]?.e ?? 0) && b.e >= (sm[i + 1]?.e ?? 0));
+    b.e >= (sm[i - 1]?.e ?? 0) && b.e >= (sm[i + 1]?.e ?? 0) &&
+    // prominence: must stand out from the audio 0.3s either side
+    b.e >= 1.08 * Math.min(sm[Math.max(0, i - 3)].e, sm[Math.min(sm.length - 1, i + 3)].e));
   cands.sort((a, b) => b.e - a.e);
   const picked = [];
   for (const c of cands) {
@@ -543,6 +736,12 @@ $('findBtn').addEventListener('click', async () => {
     } else if (mode === 'spread') {
       const usable = Math.max(0, dur - len);
       for (let i = 0; i < count; i++) starts.push(count === 1 ? 0 : (usable * i) / (count - 1 || 1));
+    } else if (mode === 'loudest' && !canWholeFileDecode(8000)) {
+      // Scanning a 1-hour file would need a whole-file decode = crash.
+      // Spread instead; manual/chunks modes work on any length.
+      const usable = Math.max(0, dur - len);
+      for (let i = 0; i < count; i++) starts.push(count === 1 ? 0 : (usable * i) / (count - 1 || 1));
+      msg.textContent = 'Long/large video: loudest scan skipped to avoid a browser crash — spread clips instead. Tip: use Manual to pick exact moments.';
     } else if (mode === 'loudest') {
       msg.textContent = 'Scanning audio… this can take a few seconds.';
       const energies = await audioEnergies();
@@ -600,7 +799,7 @@ function renderClips() {
       <div class="times">${fmtTime(clip.start)} → ${fmtTime(clip.end)} · ${Math.round(clip.end - clip.start)}s</div>
       <input class="title" type="text" value="${esc(clip.title)}" maxlength="60" placeholder="Title (on-screen text)" aria-label="Clip title">
       <textarea class="caption" rows="2" maxlength="600" aria-label="Caption words"
-        placeholder="💬 Caption words — type/paste what is said, shown one word at a time (optional)">${esc(clip.caption || '')}</textarea>
+        placeholder="💬 Subtitles are AUTO (English) — leave blank. Or type/paste words here to override.">${esc(clip.caption || '')}</textarea>
       <div class="row">
         <button class="btn small" data-act="preview" type="button">▶ Preview</button>
         <button class="btn small primary" data-act="export" type="button">⬇ Export</button>
@@ -629,6 +828,18 @@ function exportDims(format, quality) {
   return hd ? [1080, 1920] : [720, 1280]; // 9:16 blur-fill and 9:16-full
 }
 
+/* Video colour filters (scene only — never title/captions/flash).
+   ctx.filter silently no-ops where unsupported. */
+const VIDEO_FILTERS = {
+  none: 'none',
+  vivid: 'saturate(1.45) contrast(1.12) brightness(1.03)',
+  warm: 'sepia(0.32) saturate(1.25) hue-rotate(-10deg) brightness(1.04) contrast(1.05)',
+  cool: 'saturate(1.1) hue-rotate(14deg) brightness(1.02) contrast(1.06)',
+  cinematic: 'contrast(1.18) saturate(0.82) brightness(0.97) sepia(0.14)',
+  bw: 'grayscale(1) contrast(1.12) brightness(1.02)',
+  vintage: 'sepia(0.45) saturate(0.75) contrast(0.92) brightness(1.06)',
+};
+
 function drawCover(ctx, video, W, H) {
   const scale = Math.max(W / video.videoWidth, H / video.videoHeight);
   const w = video.videoWidth * scale, h = video.videoHeight * scale;
@@ -642,43 +853,121 @@ function drawContain(ctx, video, W, H, maxHFrac) {
   return { x, y, w, h };
 }
 
-function drawTitle(ctx, title, pair, W, frontTop) {
+/* On-screen text styles (title + word captions share the chosen style).
+   titleMode: 'pair' = first/last word in the rotating colour pair, middle
+   white; 'solid' = every word in `color`. captionCycle colours caption
+   words by their index in the schedule. */
+const TEXT_STYLES = {
+  hype: { // default — the original look, unchanged
+    weight: 900, sizeScale: 1, titleMode: 'pair', color: '#FFE600',
+    titleOutline: 0.06, captionOutline: 0.18, stroke: null, // null = per-kind default
+    titleShadow: 'rgba(0,0,0,0.45)', titleShadowBlur: 0.12,
+    captionShadow: 'rgba(0,0,0,0.5)', captionShadowBlur: 0.08,
+  },
+  clean: {
+    weight: 600, sizeScale: 0.92, titleMode: 'solid', color: '#FFFFFF',
+    titleOutline: 0.035, captionOutline: 0.06, stroke: 'rgba(0,0,0,0.45)',
+    titleShadow: 'rgba(0,0,0,0.55)', titleShadowBlur: 0.10,
+    captionShadow: 'rgba(0,0,0,0.55)', captionShadowBlur: 0.08,
+  },
+  pop: {
+    weight: 900, sizeScale: 1, titleMode: 'pair', color: '#FFE600',
+    captionCycle: ['#FFE600', '#00E5FF', '#2ED573', '#F5285A'],
+    titleOutline: 0.06, captionOutline: 0.18, stroke: null,
+    titleShadow: 'rgba(0,0,0,0.45)', titleShadowBlur: 0.12,
+    captionShadow: 'rgba(0,0,0,0.5)', captionShadowBlur: 0.08,
+  },
+  neon: {
+    weight: 900, sizeScale: 1, titleMode: 'solid', color: '#00E5FF',
+    titleOutline: 0.04, captionOutline: 0.07, stroke: 'rgba(0,20,30,0.85)',
+    titleShadow: '#00E5FF', titleShadowBlur: 0.35,
+    captionShadow: '#00E5FF', captionShadowBlur: 0.30,
+  },
+  boxed: {
+    weight: 900, sizeScale: 1, titleMode: 'solid', color: '#FFFFFF', box: true,
+    titleOutline: 0, captionOutline: 0, stroke: 'rgba(0,0,0,0)',
+    titleShadow: 'rgba(0,0,0,0)', titleShadowBlur: 0,
+    captionShadow: 'rgba(0,0,0,0)', captionShadowBlur: 0,
+  },
+};
+
+function textFont(style, size, kind) {
+  const family = kind === 'caption' && style.weight >= 900
+    ? '"Arial Black", Arial, sans-serif' : 'Arial, sans-serif';
+  return `${style.weight} ${size}px ${family}`;
+}
+
+function applyTextStyle(ctx, style, size, kind) {
+  ctx.font = textFont(style, size, kind);
+  ctx.lineJoin = 'round';
+  const outline = kind === 'title' ? style.titleOutline : style.captionOutline;
+  ctx.lineWidth = Math.max(kind === 'title' ? 2 : 4, size * outline);
+  ctx.strokeStyle = style.stroke || (kind === 'title' ? 'rgba(0,0,0,0.55)' : '#000');
+  ctx.shadowColor = kind === 'title' ? style.titleShadow : style.captionShadow;
+  ctx.shadowBlur = size * (kind === 'title' ? style.titleShadowBlur : style.captionShadowBlur);
+}
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawTextBox(ctx, cx, cy, textW, size) {
+  const padX = size * 0.35, h = size * 1.3;
+  ctx.save();
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = 'rgba(0,0,0,0.62)';
+  roundRectPath(ctx, cx - textW / 2 - padX, cy - h / 2, textW + padX * 2, h, size * 0.18);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawTitle(ctx, title, pair, W, frontTop, style = TEXT_STYLES.hype) {
   const words = (title || '').toUpperCase().trim().split(/\s+/).filter(Boolean);
   if (!words.length) return;
-  let size = Math.round(W * 0.075);
+  let size = Math.round(W * 0.075 * style.sizeScale);
   ctx.textBaseline = 'alphabetic';
   const measure = () => {
-    ctx.font = `900 ${size}px Arial, sans-serif`;
+    ctx.font = textFont(style, size, 'title');
     const widths = words.map(w => ctx.measureText(w).width);
     const space = ctx.measureText(' ').width;
     return { widths, space, total: widths.reduce((a, b) => a + b, 0) + space * (words.length - 1) };
   };
   let m = measure();
-  while (m.total > W * 0.92 && size > 18) { size -= 4; m = measure(); }
+  const maxW = W * 0.92 - (style.box ? size * 0.7 : 0);
+  while (m.total > maxW && size > 18) { size -= 4; m = measure(); }
   let x = (W - m.total) / 2;
   const y = Math.max(size + 14, frontTop - 26);
-  ctx.lineWidth = Math.max(2, size * 0.06);
-  ctx.strokeStyle = 'rgba(0,0,0,0.55)';
-  ctx.shadowColor = 'rgba(0,0,0,0.45)';
-  ctx.shadowBlur = size * 0.12;
+  if (style.box) drawTextBox(ctx, W / 2, y - size * 0.35, m.total, size);
+  applyTextStyle(ctx, style, size, 'title');
   words.forEach((word, i) => {
-    ctx.fillStyle = i === 0 ? pair[0] : (i === words.length - 1 && words.length > 1 ? pair[1] : '#FFFFFF');
-    ctx.strokeText(word, x, y);
+    ctx.fillStyle = style.titleMode === 'pair'
+      ? (i === 0 ? pair[0] : (i === words.length - 1 && words.length > 1 ? pair[1] : '#FFFFFF'))
+      : style.color;
+    if (style.titleOutline > 0) ctx.strokeText(word, x, y);
     ctx.fillText(word, x, y);
     x += m.widths[i] + m.space;
   });
   ctx.shadowBlur = 0;
 }
 
-function drawCaption(ctx, sched, t, W, H) {
-  const cur = sched.find(w => t >= w.start && t < w.end);
-  if (!cur) return;
-  let size = Math.round(W * 0.115);
+function drawCaption(ctx, sched, t, W, H, style = TEXT_STYLES.hype) {
+  const idx = sched.findIndex(w => t >= w.start && t < w.end);
+  if (idx < 0) return;
+  const cur = sched[idx];
+  let size = Math.round(W * 0.115 * style.sizeScale);
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const setFont = () => { ctx.font = `900 ${size}px "Arial Black", Arial, sans-serif`; };
+  const setFont = () => { ctx.font = textFont(style, size, 'caption'); };
   setFont();
-  while (ctx.measureText(cur.word).width > W * 0.9 && size > 20) { size -= 4; setFont(); }
+  const fits = () => ctx.measureText(cur.word).width + (style.box ? size * 0.7 : 0) <= W * 0.9;
+  while (!fits() && size > 20) { size -= 4; setFont(); }
   const age = t - cur.start;
   let scale = 1;
   if (age < 0.13) { // pop-in with slight overshoot
@@ -688,37 +977,39 @@ function drawCaption(ctx, sched, t, W, H) {
   ctx.save();
   ctx.translate(W / 2, H * 0.57);
   ctx.scale(scale, scale);
-  ctx.lineJoin = 'round';
-  ctx.lineWidth = Math.max(4, size * 0.18);
-  ctx.strokeStyle = '#000';
-  ctx.shadowColor = 'rgba(0,0,0,0.5)';
-  ctx.shadowBlur = size * 0.08;
-  ctx.fillStyle = '#FFE600';
-  ctx.strokeText(cur.word, 0, 0);
+  if (style.box) drawTextBox(ctx, 0, 0, ctx.measureText(cur.word).width, size);
+  applyTextStyle(ctx, style, size, 'caption');
+  ctx.fillStyle = style.captionCycle
+    ? style.captionCycle[idx % style.captionCycle.length] : style.color;
+  if (style.captionOutline > 0) ctx.strokeText(cur.word, 0, 0);
   ctx.fillText(cur.word, 0, 0);
   ctx.restore();
   ctx.textAlign = 'left';
 }
 
+/* Zoom punch: smoothstep in (0.12s) + smoothstep out (0.26s), max 1.13 —
+   no velocity jump at the start, no snap back at the end. */
 function punchScale(t, peaks) {
   let s = 1;
   for (const p of peaks) {
     const dt = t - p.t;
     if (dt < 0 || dt >= 0.38) continue;
-    const k = dt < 0.09
-      ? 1 - Math.pow(1 - dt / 0.09, 2)                    // fast punch in
-      : 1 - Math.pow((dt - 0.09) / 0.29, 2);              // ease back out
-    s = Math.max(s, 1 + 0.15 * Math.max(0, k));
+    let k;
+    if (dt < 0.12) { const x = dt / 0.12; k = x * x * (3 - 2 * x); }
+    else { const x = (dt - 0.12) / 0.26; k = 1 - x * x * (3 - 2 * x); }
+    s = Math.max(s, 1 + 0.13 * Math.max(0, k));
   }
   return s;
 }
 
+/* Green flash: ~120ms, alpha capped at 0.25 (strongest peak) / 0.16,
+   smooth decay — a pulse, not a blinding strobe. */
 function flashAlpha(t, peaks) {
   let a = 0;
   for (const p of peaks) {
     const dt = t - p.t;
-    if (dt < 0 || dt >= 0.14) continue;
-    a = Math.max(a, (p.strongest ? 0.34 : 0.22) * (1 - dt / 0.14));
+    if (dt < 0 || dt >= 0.12) continue;
+    a = Math.max(a, (p.strongest ? 0.25 : 0.16) * Math.pow(1 - dt / 0.12, 1.4));
   }
   return a;
 }
@@ -732,13 +1023,191 @@ async function loadSfx(name) {
   return sfxBuffers[name];
 }
 
-function playSfx(buf, when, gainVal, dest) {
+function playSfx(buf, when, gainVal, dest, rate = 1) {
   const src = audioCtx.createBufferSource();
   src.buffer = buf;
+  src.playbackRate.value = rate;
   const g = audioCtx.createGain();
   g.gain.value = gainVal;
   src.connect(g); g.connect(dest); g.connect(audioCtx.destination);
   src.start(when);
+}
+
+/* ---- synthesized SFX (zoom-out, riser, boom) ----
+   Scheduled on the same audio clock + destination as the sampled SFX,
+   so they are mixed into the export. Gains stay under the speech. */
+let noiseBuf = null;
+function getNoiseBuffer() {
+  if (noiseBuf) return noiseBuf;
+  const len = audioCtx.sampleRate;
+  noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+  const d = noiseBuf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  return noiseBuf;
+}
+
+/* Filtered-noise sweep. from<to = rising (riser/zoom-in feel),
+   from>to = falling (zoom-out release). peakAt = where the loudest
+   point sits inside the sweep (0..1). */
+function synthSweep(when, dest, { dur = 0.3, from = 400, to = 2400, gain = 0.14, q = 1.1, peakAt = 0.7 } = {}) {
+  const src = audioCtx.createBufferSource();
+  src.buffer = getNoiseBuffer();
+  src.loop = true;
+  const f = audioCtx.createBiquadFilter();
+  f.type = 'bandpass'; f.Q.value = q;
+  f.frequency.setValueAtTime(Math.max(40, from), when);
+  f.frequency.exponentialRampToValueAtTime(Math.max(40, to), when + dur);
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.exponentialRampToValueAtTime(gain, when + dur * peakAt);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  src.connect(f); f.connect(g); g.connect(dest); g.connect(audioCtx.destination);
+  src.start(when); src.stop(when + dur + 0.05);
+}
+
+/* Riser: rising noise + soft rising tone, cutting off right at the peak. */
+function synthRiser(when, dur, dest) {
+  synthSweep(when, dest, { dur, from: 500, to: 4200, gain: 0.11, q: 2, peakAt: 0.97 }); // peaks, then cuts off exactly at the moment
+  const osc = audioCtx.createOscillator();
+  osc.type = 'triangle';
+  osc.frequency.setValueAtTime(180, when);
+  osc.frequency.exponentialRampToValueAtTime(720, when + dur);
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.0001, when);
+  g.gain.exponentialRampToValueAtTime(0.045, when + dur * 0.95);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  osc.connect(g); g.connect(dest); g.connect(audioCtx.destination);
+  osc.start(when); osc.stop(when + dur + 0.05);
+}
+
+/* Boom: low sine drop + soft noise thump on the strongest moment. */
+function synthBoom(when, dest) {
+  const osc = audioCtx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(120, when);
+  osc.frequency.exponentialRampToValueAtTime(40, when + 0.45);
+  const g = audioCtx.createGain();
+  g.gain.setValueAtTime(0.3, when);
+  g.gain.exponentialRampToValueAtTime(0.0001, when + 0.5);
+  osc.connect(g); g.connect(dest); g.connect(audioCtx.destination);
+  osc.start(when); osc.stop(when + 0.55);
+  const src = audioCtx.createBufferSource();
+  src.buffer = getNoiseBuffer();
+  const f = audioCtx.createBiquadFilter();
+  f.type = 'lowpass';
+  f.frequency.setValueAtTime(500, when);
+  f.frequency.exponentialRampToValueAtTime(120, when + 0.28);
+  const ng = audioCtx.createGain();
+  ng.gain.setValueAtTime(0.14, when);
+  ng.gain.exponentialRampToValueAtTime(0.0001, when + 0.3);
+  src.connect(f); f.connect(ng); ng.connect(dest); ng.connect(audioCtx.destination);
+  src.start(when); src.stop(when + 0.35);
+}
+
+/* ================= auto subtitles (Whisper, in-browser) =================
+   Lazily loads transformers.js + whisper-tiny.en (~40MB, browser-cached)
+   only when a clip is exported with captions ON and no typed caption.
+   Runs BEFORE recording; the pipeline is disposed after use so the model,
+   decoded audio and recorder are never all at peak memory together.
+   Any failure throws -> caller exports without captions and toasts why. */
+async function extractClipAudio16k(clip) {
+  // Whole-file decode ONLY within budget; long sources use capture instead.
+  if (!canWholeFileDecode(16000)) throw new Error('source too long for in-memory decode');
+  let buf = await videoFile.arrayBuffer();
+  let decoded = null;
+  try {
+    const ctx = new OfflineAudioContext(1, 1, 16000);
+    decoded = await ctx.decodeAudioData(buf);
+    buf = null;
+    const sr = decoded.sampleRate;
+    const from = Math.max(0, Math.floor(clip.start * sr));
+    const to = Math.min(decoded.length, Math.ceil(clip.end * sr));
+    const mono = new Float32Array(Math.max(0, to - from));
+    const chans = decoded.numberOfChannels;
+    for (let c = 0; c < chans; c++) {
+      const data = decoded.getChannelData(c);
+      for (let i = 0; i < mono.length; i++) mono[i] += data[from + i] / chans;
+    }
+    return mono;
+  } finally { buf = null; decoded = null; }
+}
+
+/* Whisper chunks (word- or segment-level) -> word-by-word schedule in the
+   same {word,start,end} shape the caption renderer already uses. */
+function wordsToSchedule(chunks, dur) {
+  const out = [];
+  for (const c of chunks || []) {
+    const text = (c.text || '').trim();
+    if (!text || /^[[(].*[\])]$/.test(text)) continue; // skip [music], (applause) etc.
+    let [s, e] = c.timestamp || [];
+    if (s == null) continue;
+    if (e == null || e <= s) e = s + 0.3;
+    const words = text.split(/\s+/)
+      .map(w => w.replace(/^[^\p{L}\p{N}']+|[^\p{L}\p{N}']+$/gu, ''))
+      .filter(Boolean);
+    if (!words.length) continue;
+    const shares = words.map(w => 0.6 + Math.min(12, w.length) / 8);
+    const total = shares.reduce((a, b) => a + b, 0);
+    let acc = 0;
+    words.forEach((w, i) => {
+      const start = s + (acc / total) * (e - s);
+      acc += shares[i];
+      out.push({ word: w.toUpperCase(), start, end: s + (acc / total) * (e - s) });
+    });
+  }
+  const sched = out.filter(w => w.start < dur).sort((a, b) => a.start - b.start);
+  for (let i = 1; i < sched.length; i++) sched[i].start = Math.max(sched[i].start, sched[i - 1].start + 0.12);
+  sched.forEach((w, i) => {
+    const next = sched[i + 1];
+    w.end = next ? Math.max(w.start + 0.12, next.start) : Math.min(dur, Math.max(w.end, w.start + 0.12));
+  });
+  return sched;
+}
+
+/* Returns { sched, bins } — bins are reused for peak detection when the
+   long-source capture already computed them (segment plays only once). */
+async function autoCaptionSchedule(clip, dur, onStatus, wantBins = false) {
+  if (dur > 120) throw new Error('clip longer than 2 min — too long for auto subtitles');
+  let audio = null, bins = null;
+  if (canWholeFileDecode(16000)) {
+    audio = await extractClipAudio16k(clip); // decoded buffer released inside
+  } else {
+    // Long/large source: capture just the clip in real time (muted).
+    // Adds ~clip-duration wait, but never whole-file decodes = no crash.
+    onStatus?.('🎧 Listening to clip in real time (long video)…');
+    try {
+      const cap = await captureSegmentAudio(clip, { rate: 1, collect: true });
+      audio = cap.audio;
+      if (wantBins) bins = cap.bins;
+    } catch (e) {
+      throw new Error('source too long for auto subtitles on this device');
+    }
+  }
+  onStatus?.('🤖 Loading subtitle AI…');
+  const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.0');
+  if (env) env.allowLocalModels = false;
+  let asr = null;
+  try {
+    asr = await pipeline('automatic-speech-recognition', 'Xenova/whisper-tiny.en', {
+      device: 'wasm', dtype: 'q8',
+      progress_callback: (p) => {
+        if (p && p.status === 'progress' && typeof p.progress === 'number') {
+          onStatus?.(`🤖 Downloading subtitle AI… ${Math.round(p.progress)}%`);
+        }
+      }
+    });
+    onStatus?.('🎧 Listening to clip…');
+    const opts = { chunk_length_s: 30, stride_length_s: 5 };
+    let out;
+    try { out = await asr(audio, { ...opts, return_timestamps: 'word' }); }
+    catch (e) { out = await asr(audio, { ...opts, return_timestamps: true }); }
+    const sched = wordsToSchedule(out?.chunks, dur);
+    if (!sched.length) throw new Error('no speech detected');
+    return { sched, bins };
+  } finally {
+    audio = null;
+    try { await asr?.dispose?.(); } catch (e) { /* best effort */ }
+  }
 }
 
 async function exportClip(clip, index, btn, progress) {
@@ -760,7 +1229,7 @@ async function exportClip(clip, index, btn, progress) {
       progress.classList.remove('hidden');
       progress.value = pct;
       btn.textContent = `⏳ Rendering… ${pct}%`;
-    });
+    }, (status) => { btn.textContent = status; });
 
     const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
     const a = document.createElement('a');
@@ -783,34 +1252,50 @@ async function exportClip(clip, index, btn, progress) {
   }
 }
 
-async function renderClip(clip, format, quality, index, onProgress) {
+async function renderClip(clip, format, quality, index, onProgress, onStatus) {
   const dur = clip.end - clip.start;
-  const sfxOn = $('sfxToggle')?.checked !== false;
+  const sfxStyle = $('sfxStyle')?.value || 'hype'; // off | clean | hype
+  const sfxOn = sfxStyle !== 'off';
+  const hype = sfxStyle === 'hype';
   const fxOn = $('fxToggle')?.checked !== false;
   const captionsOn = $('captionsToggle')?.checked !== false;
+  const textStyle = TEXT_STYLES[$('textStyle')?.value] || TEXT_STYLES.hype;
+  const videoFilter = VIDEO_FILTERS[$('filterSelect')?.value] || 'none';
+  const typedCaption = clip.caption?.trim();
 
-  // analyse the clip's audio once: peaks for zoom/flash/SFX, energy for captions
-  let peaks = [], sched = [];
-  if (fxOn || sfxOn || (captionsOn && clip.caption?.trim())) {
-    const bins = await clipEnergyBins(clip);
-    if (fxOn || sfxOn) peaks = findPeaks(bins, dur);
-    if (captionsOn) sched = captionSchedule(clip.caption, dur, bins);
+  let peaks = [], sched = [], bins = null;
+  const needBins = fxOn || sfxOn || (captionsOn && typedCaption);
+  // auto subtitles first (before recording, model disposed after) —
+  // typed caption text always wins as the manual override
+  if (captionsOn && !typedCaption) {
+    try {
+      const r = await autoCaptionSchedule(clip, dur, onStatus, needBins);
+      sched = r.sched;
+      bins = r.bins; // long-source capture already measured the segment
+    } catch (e) {
+      sched = [];
+      toast(`Auto subtitles unavailable (${e.message || 'error'}) — exporting without captions. Tip: type captions in the box to override.`, 7000);
+    }
+  }
+  // analyse the clip's audio once: peaks for zoom/flash/SFX, energy for typed captions
+  if (needBins) {
+    if (!bins) bins = await clipEnergyBins(clip, onStatus);
+    if (fxOn || sfxOn) {
+      peaks = findPeaks(bins, dur);
+      if (!bins) toast('Could not analyse this clip\'s audio — zoom/flash timing skipped, export continues.', 5000);
+    }
+    if (captionsOn && typedCaption) sched = captionSchedule(clip.caption, dur, bins);
   }
 
   return new Promise((resolve, reject) => {
     const [W, H] = exportDims(format, quality);
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     const pair = COLOUR_PAIRS[index % COLOUR_PAIRS.length];
     const fullFrame = format === '9:16-full' || format === '16:9';
 
-    // audio graph (built once per video element)
-    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    if (!mediaSource) {
-      mediaSource = audioCtx.createMediaElementSource(player);
-      mediaSource.connect(audioCtx.destination);
-    }
+    ensureAudioGraph(); // mediaSource -> masterGain -> speakers (+ recording tap below)
     const audioDest = audioCtx.createMediaStreamDestination();
     mediaSource.connect(audioDest);
 
@@ -822,22 +1307,42 @@ async function renderClip(clip, format, quality, index, onProgress) {
       .find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
     if (!mime) { mediaSource.disconnect(audioDest); return reject(new Error('MediaRecorder is not supported in this browser. Try Chrome.')); }
 
-    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 8_000_000 });
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: quality === 'hd' ? 10_000_000 : 5_000_000 });
     const chunks = [];
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
+    let watchdog = null, safetyTimer = null;
+    const cleanupTimers = () => { clearInterval(watchdog); clearTimeout(safetyTimer); };
     rec.onstop = () => {
+      cleanupTimers();
       mediaSource.disconnect(audioDest);
       player.pause();
       resolve(new Blob(chunks, { type: mime.split(';')[0] }));
     };
-    rec.onerror = () => { mediaSource.disconnect(audioDest); reject(new Error('Recording error.')); };
+    rec.onerror = () => { cleanupTimers(); mediaSource.disconnect(audioDest); reject(new Error('Recording error.')); };
+    const finish = () => { if (rec.state !== 'inactive') rec.stop(); };
 
-    let rafId = null;
+    /* Blurred backdrop is pre-rendered to a tiny offscreen canvas and
+       refreshed at most every ~100ms — a full-res blur redrawn every frame
+       was a major source of jank / stalled exports on phones. */
+    const bgCanvas = document.createElement('canvas');
+    bgCanvas.width = 180;
+    bgCanvas.height = Math.max(2, Math.round(180 * H / W));
+    const bgCtx = bgCanvas.getContext('2d', { alpha: false });
+    let bgUpdatedAt = 0;
+    const refreshBackdrop = (now) => {
+      if (now - bgUpdatedAt < 100 || !player.videoWidth) return;
+      bgUpdatedAt = now;
+      bgCtx.save();
+      bgCtx.filter = 'blur(6px) brightness(0.8)' + (videoFilter !== 'none' ? ' ' + videoFilter : '');
+      drawCover(bgCtx, player, bgCanvas.width, bgCanvas.height);
+      bgCtx.restore();
+    };
+
     const draw = () => {
       const t = player.currentTime - clip.start;
       ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
 
-      // --- scene (zoom punch applies to the video, not the text) ---
+      // --- scene (zoom punch + filter apply to the video, not the text) ---
       ctx.save();
       if (fxOn) {
         const z = punchScale(t, peaks);
@@ -845,17 +1350,16 @@ async function renderClip(clip, format, quality, index, onProgress) {
       }
       let front = null;
       if (fullFrame) {
+        ctx.filter = videoFilter;
         drawCover(ctx, player, W, H); // 9:16 full-frame / 16:9: centre-crop, no blur bars
+        ctx.filter = 'none';
       } else {
-        // blurred background fill
-        ctx.save();
-        ctx.filter = 'blur(28px) brightness(0.8)';
-        const pad = 60;
-        const scale = Math.max((W + pad * 2) / player.videoWidth, (H + pad * 2) / player.videoHeight);
-        const w = player.videoWidth * scale, h = player.videoHeight * scale;
-        ctx.drawImage(player, (W - w) / 2, (H - h) / 2, w, h);
-        ctx.restore();
+        // blurred background fill (cached small backdrop, scaled up)
+        refreshBackdrop(performance.now());
+        ctx.drawImage(bgCanvas, 0, 0, W, H);
+        ctx.filter = videoFilter;
         front = drawContain(ctx, player, W, H, format === '9:16' ? 0.55 : 0.8);
+        ctx.filter = 'none';
       }
       ctx.restore();
 
@@ -866,48 +1370,87 @@ async function renderClip(clip, format, quality, index, onProgress) {
       }
 
       // --- text: hook title on top, word captions mid-frame ---
-      drawTitle(ctx, clip.title, pair, W, front ? front.y : 0);
-      if (sched.length) drawCaption(ctx, sched, t, W, H);
+      drawTitle(ctx, clip.title, pair, W, front ? front.y : 0, textStyle);
+      if (sched.length) drawCaption(ctx, sched, t, W, H, textStyle);
 
       const pct = Math.min(100, Math.round((t / dur) * 100));
       onProgress(Math.max(0, pct));
-      if (player.currentTime >= clip.end - 0.05 || player.ended) { rec.stop(); return; }
+      if (player.currentTime >= clip.end - 0.05 || player.ended) { finish(); return; }
+      // draw only on new video frames when supported (smoother, less jank)
       if (player.requestVideoFrameCallback) player.requestVideoFrameCallback(draw);
-      else rafId = requestAnimationFrame(draw);
+      else requestAnimationFrame(draw);
     };
 
     player.pause();
-    player.currentTime = clip.start;
-    const onSeeked = async () => {
-      player.removeEventListener('seeked', onSeeked);
+    let startAttempted = false;
+    const begin = async () => {
+      if (startAttempted) return;
+      startAttempted = true;
       try {
         await audioCtx.resume();
-        // preload SFX, then schedule against the audio clock at play start
+        // preload SFX before playback so scheduling is exact
         let whoosh = null, pop = null, ting = null;
         if (sfxOn) {
           [whoosh, pop, ting] = await Promise.all([
             loadSfx('whoosh').catch(() => null),
             loadSfx('pop').catch(() => null),
-            loadSfx('ting').catch(() => null)
+            hype ? loadSfx('ting').catch(() => null) : Promise.resolve(null)
           ]);
         }
-        rec.start(250);
+        /* Start recording only once the video is actually playing, so the
+           recorded audio and video begin together (no delayed speech). */
+        const playing = new Promise((res) => {
+          const done = () => { player.removeEventListener('playing', done); res(); };
+          player.addEventListener('playing', done);
+          setTimeout(done, 2000); // never hang waiting for the event
+        });
         await player.play();
+        await playing;
+        rec.start(250);
         if (sfxOn) {
-          const base = audioCtx.currentTime + 0.03;
-          if (whoosh) playSfx(whoosh, base, 0.32, audioDest);                    // clip start
+          // anchor SFX to clip-relative time, correcting for playhead drift
+          const base = audioCtx.currentTime - Math.max(0, player.currentTime - clip.start);
+          if (whoosh) playSfx(whoosh, base, 0.16, audioDest);                    // transition whoosh (quiet — never buries the first word)
           for (const pk of peaks) {
-            if (whoosh) playSfx(whoosh, base + pk.t, 0.3, audioDest);            // zoom punch
-            if (pk.strongest && ting) playSfx(ting, base + pk.t, 0.22, audioDest); // big moment
+            // zoom-in punch whoosh (pitched up in Hype)
+            if (whoosh) playSfx(whoosh, base + pk.t, 0.22, audioDest, hype ? 1.15 : 1);
+            if (hype) {
+              // zoom-out release: falling sweep as the punch eases back
+              synthSweep(base + pk.t + 0.1, audioDest,
+                { dur: 0.3, from: 2200, to: 320, gain: 0.08, q: 1.1, peakAt: 0.25 });
+              if (pk.strongest) {
+                const rDur = Math.min(0.6, Math.max(0, pk.t - 0.05));
+                if (rDur > 0.15) synthRiser(base + pk.t - rDur, rDur, audioDest); // build-up
+                synthBoom(base + pk.t, audioDest);                                // bass hit
+                if (ting) playSfx(ting, base + pk.t, 0.14, audioDest);            // sparkle (boom carries the hit)
+              }
+            }
           }
-          if (pop) for (const w of sched) playSfx(pop, base + w.start, 0.1, audioDest); // word beats
+          if (pop) for (const w of sched) playSfx(pop, base + w.start, 0.07, audioDest); // word beats
         }
         draw();
-        // safety stop
-        setTimeout(() => { if (rec.state !== 'inactive') rec.stop(); }, (dur + 4) * 1000);
-      } catch (e) { reject(e); }
+        /* Stall watchdog: if the playhead stops advancing mid-export
+           (video "stopping"), nudge playback once; safety stop bounds it. */
+        let lastTime = player.currentTime, lastAdvanceAt = performance.now(), recovered = false;
+        watchdog = setInterval(() => {
+          if (rec.state === 'inactive') return;
+          if (player.currentTime >= clip.end - 0.05 || player.ended) { finish(); return; }
+          if (Math.abs(player.currentTime - lastTime) > 0.05) {
+            lastTime = player.currentTime;
+            lastAdvanceAt = performance.now();
+          } else if (!recovered && performance.now() - lastAdvanceAt > 2000) {
+            recovered = true;
+            player.play().catch(() => { /* safety stop will end the export */ });
+          }
+        }, 500);
+        safetyTimer = setTimeout(finish, (dur + 5) * 1000);
+      } catch (e) { cleanupTimers(); reject(e); }
     };
+    const onSeeked = () => { player.removeEventListener('seeked', onSeeked); begin(); };
     player.addEventListener('seeked', onSeeked);
+    player.currentTime = clip.start;
+    // 'seeked' may not fire if already at clip.start — don't hang forever
+    setTimeout(() => { player.removeEventListener('seeked', onSeeked); begin(); }, 1500);
   });
 }
 
