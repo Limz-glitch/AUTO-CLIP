@@ -342,6 +342,26 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
 }
 
+/* ---------- tap-to-continue / emoji picker / batch ---------- */
+.tap-start-btn{
+  position:fixed;left:50%;bottom:calc(104px + env(safe-area-inset-bottom));
+  transform:translateX(-50%);z-index:70;
+  min-height:60px;padding:16px 28px;border-radius:999px;border:1px solid rgba(255,255,255,.65);
+  background:linear-gradient(135deg,#f5f5f7,#a8a8b3);color:#050505;
+  font:inherit;font-weight:900;font-size:1.05rem;cursor:pointer;
+  box-shadow:0 18px 44px rgba(0,0,0,.65),0 0 28px rgba(255,255,255,.25);
+}
+.tap-start-btn:active{transform:translateX(-50%) scale(.98)}
+.emoji-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.emoji-btn{
+  min-width:48px;min-height:44px;padding:6px 10px;border-radius:12px;cursor:pointer;
+  background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.16);
+  font-size:1.25rem;line-height:1;
+}
+.emoji-btn:active{transform:scale(.96)}
+#zanzgPresetBtn,#exportAllBtn,#downloadAllBtn{width:100%;margin-top:12px;min-height:54px}
+#cancelBatchBtn{width:100%;margin-top:8px;min-height:50px}
+
 /* ---------- responsive ---------- */
 @media (max-width:480px){
   .view{padding:14px 12px 44px}
@@ -467,6 +487,7 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
           <input type="number" id="clipCount" value="10" min="1" max="20">
         </label>
       </div>
+      <button id="zanzgPresetBtn" class="btn" type="button">🔥 ZANZG preset — 20 clips · 30s · title only</button>
       <button id="findBtn" class="btn primary" type="button">⚡ Find clips</button>
       <p id="findMsg" class="msg"></p>
       <div class="manual-row">
@@ -484,6 +505,7 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
           <select id="formatSelect">
             <option value="9:16-full" selected>📱 Vertical 9:16 FULL-FRAME (no blur)</option>
             <option value="9:16">📱 Vertical 9:16 (blur fill)</option>
+            <option value="9:16-split">🪟 Split screen 9:16 (facecam top / gameplay bottom)</option>
             <option value="1:1">⬛ Square 1:1</option>
             <option value="16:9">🖥 Wide 16:9</option>
           </select>
@@ -523,6 +545,13 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
             <option value="boxed">Boxed — bold white on black box</option>
           </select>
         </label>
+        <label class="check">🪟 Facecam position (split screen)
+          <select id="facecamPos">
+            <option value="centre" selected>Centre</option>
+            <option value="top-left">Top-left</option>
+            <option value="top-right">Top-right</option>
+          </select>
+        </label>
         <label class="check"><input type="checkbox" id="fxToggle" checked> ⚡ Zoom punch + flash on big moments</label>
         <label class="check"><input type="checkbox" id="captionsToggle" checked> 💬 Auto subtitles (word-by-word, English)</label>
       </div>
@@ -533,6 +562,10 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
       <h2><span class="step-num">4</span>Your clips</h2>
       <p id="restoredNote" class="msg hidden">↩️ Restored your saved clip list. Re-add the same video above to preview or export these clips.</p>
       <div id="clipList"><p class="muted">No clips yet. Add a video and tap “Find clips”.</p></div>
+      <button id="exportAllBtn" class="btn primary" type="button">⬇ Export all clips</button>
+      <button id="cancelBatchBtn" class="btn hidden" type="button">✕ Cancel batch</button>
+      <p id="batchProgress" class="msg"></p>
+      <p class="muted">Exports render in real time (a 30s clip takes ~30s) — keep this tab open and the screen on while exporting.</p>
       <button id="clearClipsBtn" class="btn small ghost" type="button">🧹 Clear saved clips list</button>
     </div>
   </div>
@@ -543,6 +576,7 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
       <h2>📚 Library</h2>
       <p class="muted">Exported clips are saved here automatically. They live on this device/browser only — clearing browser data deletes them.</p>
       <p id="libraryStorage" class="muted">Loading…</p>
+      <button id="downloadAllBtn" class="btn primary" type="button">⬇ Download all (ZIP)</button>
       <video id="libraryPlayer" controls playsinline class="hidden"></video>
       <div id="libraryList"><p class="muted">Loading…</p></div>
     </div>
@@ -622,6 +656,91 @@ function toast(msg, ms = 3500) {
   t.classList.remove('hidden');
   clearTimeout(t._h);
   t._h = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+/* ================= frozen-page / export-start guards =================
+   "The play() request was interrupted because the containing page was
+   frozen" happens when the browser freezes/backgrounds the page (screen
+   off, tab switch, severe main-thread blockage) around export start.
+   Defences: yield the main thread between heavy prep steps, hold a wake
+   lock from the very start of prep, never call play() while hidden, and
+   offer a tap-to-continue (fresh user activation) if play() is still
+   interrupted. Credits are only spent once recording starts, so every
+   failure here costs the user nothing. */
+async function yieldMainThread() {
+  try {
+    if (globalThis.scheduler && typeof scheduler.yield === 'function') {
+      await scheduler.yield();
+      return;
+    }
+  } catch (e) { /* fall through to timer yield */ }
+  await new Promise(r => setTimeout(r, 0));
+}
+// [pure-play-error-start]
+function isPlayInterruptedError(e) {
+  if (!e) return false;
+  const name = e.name || '';
+  const msg = String(e.message || e);
+  return name === 'AbortError' || name === 'NotAllowedError' ||
+    /page was frozen|containing page was frozen|play\(\) request was interrupted|user activation|not allowed/i.test(msg);
+}
+// [pure-play-error-end]
+let exportWakeLock = null;
+async function acquireExportWakeLock() {
+  if (exportWakeLock || document.hidden) return;
+  try {
+    exportWakeLock = await navigator.wakeLock?.request('screen');
+    exportWakeLock?.addEventListener?.('release', () => { exportWakeLock = null; });
+  } catch (e) { exportWakeLock = null; /* best-effort only */ }
+}
+function releaseExportWakeLock() {
+  const wl = exportWakeLock;
+  exportWakeLock = null;
+  try { wl?.release?.().catch(() => {}); } catch (e) { /* already released */ }
+}
+/* Never call play() while the tab is hidden — that is exactly how the
+   page gets frozen and the play() request interrupted. Pause the export
+   sequence here until the user returns, then re-acquire the wake lock. */
+async function waitUntilVisible(onStatus) {
+  if (!document.hidden) return;
+  onStatus?.('⏸ Keep this tab open — export will continue when you return');
+  toast('Keep this tab open — export will continue when you return.', 7000);
+  await new Promise((resolve) => {
+    const onChange = () => {
+      if (!document.hidden) {
+        document.removeEventListener('visibilitychange', onChange);
+        resolve();
+      }
+    };
+    document.addEventListener('visibilitychange', onChange);
+  });
+  await yieldMainThread();
+  await acquireExportWakeLock();
+}
+/* Tap-to-continue fallback: if play() was interrupted (frozen page /
+   lost user activation), a real tap gives fresh activation to resume
+   the same export. Times out after 60s -> fail with no charge. */
+function waitForTapToStart(onStatus, timeoutMs = 60000) {
+  return new Promise((resolve) => {
+    onStatus?.('👆 Tap to start export');
+    toast('Export paused — tap “Tap to start export” to continue. No credits charged yet.', 10000);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tap-start-btn';
+    btn.textContent = '▶ Tap to start export';
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      btn.remove();
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    btn.addEventListener('click', () => finish(true), { once: true });
+    document.body.appendChild(btn);
+    try { btn.focus({ preventScroll: true }); } catch (e) { /* focus is optional */ }
+  });
 }
 /* Surface unexpected failures so users can screenshot the real error. */
 let lastErrorToastAt = 0;
@@ -876,7 +995,7 @@ function seekPlayer(t, timeoutMs) {
 
 /* Box-average resample to 16kHz mono for Whisper (exact-ratio averaging is
    a decent anti-alias filter at 48k->16k). Pads/trims to targetLen. */
-function resampleTo16k(raw, fromSr, targetLen) {
+async function resampleTo16k(raw, fromSr, targetLen) {
   if (fromSr === 16000) {
     const out = new Float32Array(targetLen);
     out.set(raw.subarray(0, targetLen));
@@ -885,6 +1004,7 @@ function resampleTo16k(raw, fromSr, targetLen) {
   const ratio = fromSr / 16000;
   const out = new Float32Array(targetLen);
   for (let i = 0; i < targetLen; i++) {
+    if (i > 0 && i % 200000 === 0) await yieldMainThread(); // chunk: never block the page
     const a = Math.floor(i * ratio);
     const b = Math.min(raw.length, Math.max(a + 1, Math.floor((i + 1) * ratio)));
     let sum = 0;
@@ -934,13 +1054,17 @@ async function captureSegmentAudio(clip, { rate = 4, collect = false } = {}) {
   const prevRate = player.playbackRate, prevPitch = player.preservesPitch;
   try {
     await safePause();
+    await waitUntilVisible();
+    await yieldMainThread();
     await seekPlayer(clip.start, 5000);
+    await yieldMainThread();
     masterGain.gain.value = 0; // silent capture
     mediaSource.connect(proc);
     proc.connect(sink);
     sink.connect(audioCtx.destination);
     player.preservesPitch = false;
     player.playbackRate = rate;
+    await waitUntilVisible(); // never play() while hidden (frozen-page interrupt)
     await safePlay();
     const deadline = Date.now() + (dur / rate + 15) * 1000;
     await new Promise((resolve) => {
@@ -974,7 +1098,7 @@ async function captureSegmentAudio(clip, { rate = 4, collect = false } = {}) {
     let raw = new Float32Array(collected), off = 0;
     for (const c of chunks) { raw.set(c, off); off += c.length; }
     chunks.length = 0;
-    audio = resampleTo16k(raw, sr, Math.round(dur * 16000));
+    audio = await resampleTo16k(raw, sr, Math.round(dur * 16000));
     raw = null;
   }
   return { bins, audio };
@@ -998,7 +1122,9 @@ async function audioEnergies() {
     const winSec = 0.5;
     const winSize = Math.floor(audio.sampleRate * winSec);
     const energies = [];
+    let winCount = 0;
     for (let i = 0; i + winSize <= ch.length; i += winSize) {
+      if (++winCount % 500 === 0) await yieldMainThread();
       let sum = 0;
       for (let j = 0; j < winSize; j += 97) { const v = ch[i + j]; sum += v * v; }
       energies.push({ t: i / audio.sampleRate, e: sum });
@@ -1024,7 +1150,9 @@ async function clipEnergyBins(clip, onStatus) {
       const chans = [];
       for (let c = 0; c < Math.min(2, audio.numberOfChannels); c++) chans.push(audio.getChannelData(c));
       const bins = [];
+      let binCount = 0;
       for (let i = from; i + bin <= to; i += bin) {
+        if (++binCount % 200 === 0) await yieldMainThread();
         let sum = 0, n = 0;
         for (const ch of chans) for (let j = 0; j < bin; j += 23) { const v = ch[i + j]; sum += v * v; n++; }
         bins.push({ t: (i - from) / sr, e: Math.sqrt(sum / Math.max(1, n)) });
@@ -1211,6 +1339,22 @@ $('findBtn').addEventListener('click', async () => {
   toast(`${clips.length} clips found. Edit the titles, then export.`);
 });
 
+/* ZANZG METHOD preset: 20 clips, 30s, Layout B blur-fill, title only
+   (no subtitles), Hype SFX, colour-pair title. User can change anything
+   after; switch Format to Split screen for Layout A. */
+function applyZanzgPreset() {
+  $('formatSelect').value = '9:16';
+  $('captionsToggle').checked = false;
+  $('sfxStyle').value = 'hype';
+  $('textStyle').value = 'hype';
+  $('fxToggle').checked = true;
+  $('clipLen').value = 30;
+  $('clipCount').value = 20;
+  saveWorkState();
+  toast('🔥 ZANZG preset applied — Layout B blur-fill, title only (no subtitles), 20 clips × 30s, Hype SFX. Switch Format to Split screen for Layout A.', 7000);
+}
+$('zanzgPresetBtn')?.addEventListener('click', applyZanzgPreset);
+
 $('modeSelect').addEventListener('change', () => {
   const msg = $('findMsg');
   msg.className = 'msg';
@@ -1258,6 +1402,8 @@ function renderClips() {
     div.innerHTML = `
       <div class="times">${fmtTime(clip.start)} → ${fmtTime(clip.end)} · ${Math.round(clip.end - clip.start)}s</div>
       <input class="title" type="text" value="${esc(clip.title)}" maxlength="60" placeholder="Title (on-screen text)" aria-label="Clip title">
+      <div class="emoji-row" aria-label="Add emoji to title">${TITLE_EMOJIS.map(e =>
+        `<button class="emoji-btn" data-emoji="${e}" type="button" aria-label="Add ${e} to title">${e}</button>`).join('')}</div>
       <textarea class="caption" rows="2" maxlength="600" aria-label="Caption words"
         placeholder="💬 Subtitles are AUTO (English) — leave blank. Or type/paste words here to override.">${esc(clip.caption || '')}</textarea>
       <div class="row">
@@ -1267,6 +1413,13 @@ function renderClips() {
       </div>
       <progress class="hidden" max="100" value="0"></progress>`;
     div.querySelector('.title').addEventListener('input', (e) => { clip.title = e.target.value; scheduleSaveWorkState(); });
+    div.querySelectorAll('[data-emoji]').forEach(b => b.addEventListener('click', () => {
+      const next = appendTitleEmoji(clip.title, b.dataset.emoji);
+      if (next.length > 60) { toast('Title is too long to add an emoji — shorten it first.'); return; }
+      clip.title = next;
+      div.querySelector('.title').value = next;
+      scheduleSaveWorkState();
+    }));
     div.querySelector('.caption').addEventListener('input', (e) => { clip.caption = e.target.value; scheduleSaveWorkState(); });
     div.querySelector('[data-act="preview"]').addEventListener('click', async () => {
       if (exporting) { toast('Wait for the current export to finish first.'); return; }
@@ -1397,22 +1550,80 @@ function drawTextBox(ctx, cx, cy, textW, size) {
   ctx.restore();
 }
 
-function drawTitle(ctx, title, pair, W, frontTop, style = TEXT_STYLES.hype) {
-  const words = (title || '').toUpperCase().trim().split(/\s+/).filter(Boolean);
-  if (!words.length) return;
+/* ZANZG Layout A split-screen: facecam top half, gameplay bottom half.
+   Pure crop math (unit-tested): cover-crop rect for a destination aspect,
+   divided by `zoom`, centred on a focus point and clamped inside source. */
+// [pure-split-start]
+function splitCropRect(srcW, srcH, destAspect, zoom, focusX, focusY) {
+  if (!(srcW > 0) || !(srcH > 0) || !(destAspect > 0)) return { x: 0, y: 0, w: srcW || 0, h: srcH || 0 };
+  let cw, ch;
+  if (srcW / srcH > destAspect) { ch = srcH; cw = srcH * destAspect; }
+  else { cw = srcW; ch = srcW / destAspect; }
+  const z = Math.max(1, zoom || 1);
+  cw /= z; ch /= z;
+  const cx = Math.min(1, Math.max(0, focusX ?? 0.5)) * srcW;
+  const cy = Math.min(1, Math.max(0, focusY ?? 0.5)) * srcH;
+  const x = Math.min(Math.max(0, cx - cw / 2), Math.max(0, srcW - cw));
+  const y = Math.min(Math.max(0, cy - ch / 2), Math.max(0, srcH - ch));
+  return { x, y, w: cw, h: ch };
+}
+const TITLE_EMOJIS = ['😂', '😭', '💀', '🙏', '🤩', '😍'];
+function appendTitleEmoji(title, emoji) {
+  let t = String(title || '').trim();
+  for (const e of TITLE_EMOJIS) if (t.endsWith(e)) t = t.slice(0, -e.length).trim();
+  return t ? `${t} ${emoji}` : emoji;
+}
+function parseTitleParts(title) {
+  const raw = String(title || '').trim();
+  const m = raw.match(/([\p{Extended_Pictographic}\uFE0F\u200D]+)$/u);
+  let text = raw, emoji = '';
+  if (m) { emoji = m[1]; text = raw.slice(0, raw.length - emoji.length).trim(); }
+  const words = text.toUpperCase().split(/\s+/).filter(Boolean);
+  return { words, emoji };
+}
+// [pure-split-end]
+function drawSplitScreen(ctx, video, W, H, facecamPos, videoFilter) {
+  const halfH = H / 2, aspect = W / halfH;
+  const focus = facecamPos === 'top-left' ? [0.24, 0.36]
+    : facecamPos === 'top-right' ? [0.76, 0.36] : [0.5, 0.4];
+  // top: tighter zoom crop on the facecam area; bottom: cover crop (gameplay)
+  const top = splitCropRect(video.videoWidth, video.videoHeight, aspect, 1.55, focus[0], focus[1]);
+  const bottom = splitCropRect(video.videoWidth, video.videoHeight, aspect, 1, 0.5, 0.5);
+  ctx.save();
+  if (videoFilter !== 'none') ctx.filter = videoFilter;
+  ctx.beginPath(); ctx.rect(0, 0, W, halfH); ctx.clip();
+  ctx.drawImage(video, top.x, top.y, top.w, top.h, 0, 0, W, halfH);
+  ctx.restore();
+  ctx.save();
+  if (videoFilter !== 'none') ctx.filter = videoFilter;
+  ctx.beginPath(); ctx.rect(0, halfH, W, halfH); ctx.clip();
+  ctx.drawImage(video, bottom.x, bottom.y, bottom.w, bottom.h, 0, halfH, W, halfH);
+  ctx.restore();
+  ctx.fillStyle = 'rgba(0,0,0,0.85)';
+  ctx.fillRect(0, halfH - Math.max(2, H * 0.002), W, Math.max(4, H * 0.004)); // divider
+}
+
+function drawTitle(ctx, title, pair, W, frontTop, style = TEXT_STYLES.hype, baselineY = null) {
+  const { words, emoji } = parseTitleParts(title);
+  if (!words.length && !emoji) return;
   let size = Math.round(W * 0.075 * style.sizeScale);
   ctx.textBaseline = 'alphabetic';
+  const emojiFont = () => `${size}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
   const measure = () => {
     ctx.font = textFont(style, size, 'title');
     const widths = words.map(w => ctx.measureText(w).width);
     const space = ctx.measureText(' ').width;
-    return { widths, space, total: widths.reduce((a, b) => a + b, 0) + space * (words.length - 1) };
+    let emojiW = 0;
+    if (emoji) { ctx.font = emojiFont(); emojiW = ctx.measureText(emoji).width; }
+    const total = widths.reduce((a, b) => a + b, 0) +
+      space * Math.max(0, words.length - 1) + (emoji ? emojiW + (words.length ? space : 0) : 0);
+    return { widths, space, emojiW, total };
   };
   let m = measure();
   const maxW = W * 0.92 - (style.box ? size * 0.7 : 0);
   while (m.total > maxW && size > 18) { size -= 4; m = measure(); }
   let x = (W - m.total) / 2;
-  const y = Math.max(size + 14, frontTop - 26);
+  const y = baselineY != null ? baselineY : Math.max(size + 14, frontTop - 26);
   if (style.box) drawTextBox(ctx, W / 2, y - size * 0.35, m.total, size);
   applyTextStyle(ctx, style, size, 'title');
   words.forEach((word, i) => {
@@ -1423,6 +1634,11 @@ function drawTitle(ctx, title, pair, W, frontTop, style = TEXT_STYLES.hype) {
     ctx.fillText(word, x, y);
     x += m.widths[i] + m.space;
   });
+  if (emoji) { // trailing emoji: never coloured, excluded from pair logic
+    ctx.font = emojiFont();
+    ctx.shadowBlur = 0;
+    ctx.fillText(emoji, x, y);
+  }
   ctx.shadowBlur = 0;
 }
 
@@ -1595,7 +1811,11 @@ async function extractClipAudio16k(clip) {
     const chans = decoded.numberOfChannels;
     for (let c = 0; c < chans; c++) {
       const data = decoded.getChannelData(c);
-      for (let i = 0; i < mono.length; i++) mono[i] += data[from + i] / chans;
+      for (let i = 0; i < mono.length; i++) {
+        if (i > 0 && i % 250000 === 0) await yieldMainThread();
+        mono[i] += data[from + i] / chans;
+      }
+      await yieldMainThread();
     }
     return mono;
   } finally { buf = null; decoded = null; }
@@ -1653,7 +1873,9 @@ async function autoCaptionSchedule(clip, dur, onStatus, wantBins = false) {
     }
   }
   onStatus?.('🤖 Loading subtitle AI…');
+  await yieldMainThread(); // let status paint; never block into a frozen page
   const { pipeline, env } = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.0');
+  await yieldMainThread();
   if (env) env.allowLocalModels = false;
   let asr = null;
   try {
@@ -1666,11 +1888,14 @@ async function autoCaptionSchedule(clip, dur, onStatus, wantBins = false) {
       }
     });
     onStatus?.('🎧 Listening to clip…');
+    await yieldMainThread();
     const opts = { chunk_length_s: 30, stride_length_s: 5 };
     let out;
     try { out = await asr(audio, { ...opts, return_timestamps: 'word' }); }
-    catch (e) { out = await asr(audio, { ...opts, return_timestamps: true }); }
+    catch (e) { await yieldMainThread(); out = await asr(audio, { ...opts, return_timestamps: true }); }
+    await yieldMainThread();
     const sched = wordsToSchedule(out?.chunks, dur);
+    await yieldMainThread();
     if (!sched.length) throw new Error('no speech detected');
     return { sched, bins };
   } finally {
@@ -1697,8 +1922,9 @@ function isSuspiciousExportBlob(size, durSec) {
   return !(size > 0) || (durSec > 5 && size < 50 * 1024);
 }
 
-async function exportClip(clip, index, btn, progress) {
-  if (exporting) { toast('One export at a time — wait for the current export to finish.'); return; }
+async function exportClip(clip, index, btn, progress, opts = {}) {
+  const batch = !!opts.batch;
+  if (exporting && !batch) { toast('One export at a time — wait for the current export to finish.'); return { ok: false, error: 'busy' }; }
   const format = $('formatSelect').value;
   const quality = $('qualitySelect').value;
   const cost = quality === 'hd' ? 3 : 1;
@@ -1707,22 +1933,22 @@ async function exportClip(clip, index, btn, progress) {
   // after charging.
   if (!videoFile || !Number.isFinite(player.duration) || player.duration <= 0) {
     toast('Re-add the same video above (step 1) before exporting this clip.', 7000);
-    return;
+    return { ok: false, error: 'no video loaded' };
   }
   if (!(clip.end > clip.start) || clip.start >= player.duration) {
     toast('This clip is outside the loaded video — re-add the same video, or find clips again.', 7000);
-    return;
+    return { ok: false, error: 'clip outside loaded video' };
   }
   const effClip = { ...clip, end: Math.min(clip.end, player.duration) };
   if (effClip.end - effClip.start < 1) {
     toast('This clip is too short in the loaded video — find clips again.', 7000);
-    return;
+    return { ok: false, error: 'clip too short' };
   }
   if (me && me.profile.credits_balance < cost) {
     toast(`Not enough credits. You have ${me.profile.credits_balance}, this export costs ${cost}.`, 7000);
-    return;
+    return { ok: false, insufficient: true, error: 'insufficient credits' };
   }
-  exporting = true;
+  if (!batch) exporting = true;
   updateVideoReadyUI();
   document.querySelectorAll('[data-act="preview"], [data-act="export"]')
     .forEach(b => { b.disabled = true; });
@@ -1731,7 +1957,12 @@ async function exportClip(clip, index, btn, progress) {
   btn.textContent = '⏳ Starting…';
   let exportId = null, spend = null;
   try {
+    // Wake lock from the very start of prep (analysis/transcription can
+    // take a while) so the screen/page is not frozen before play().
+    await acquireExportWakeLock();
+    await yieldMainThread();
     await safePause(); // stop any preview cleanly (never interrupt a pending play)
+    await yieldMainThread();
     const blob = await renderClip(effClip, format, quality, index, (pct) => {
       progress.classList.remove('hidden');
       progress.value = pct;
@@ -1775,6 +2006,7 @@ async function exportClip(clip, index, btn, progress) {
       libraryMsg = ' ⚠️ Library save failed (browser storage full?) — your download still saved.';
     }
     toast(`Clip ${index + 1} exported.${libraryMsg} ${spend.balance} credits left.`, libraryFailed ? 8000 : 4000);
+    return { ok: true, exportId };
   } catch (err) {
     // Failures before recording started never spent credits (spend happens
     // in onRecordingStarted). Mid-recording failures keep the manual-refund
@@ -1784,16 +2016,91 @@ async function exportClip(clip, index, btn, progress) {
     toast(`Export failed (${stage}): ${err.message}` + (exportId
       ? ' Credits were charged — contact the owner with a screenshot for a manual refund.'
       : ' No credits were charged.'), 10000);
+    return {
+      ok: false, exportId,
+      insufficient: stage === 'credits' || /insufficient|not enough credits/i.test(err.message || ''),
+      error: err.message || String(err)
+    };
   } finally {
-    exporting = false;
-    btn.disabled = false;
+    if (!batch) {
+      exporting = false;
+      releaseExportWakeLock();
+      renderClips(); // re-enable preview/export buttons with fresh state
+      updateVideoReadyUI();
+      loadHistory();
+    }
+    btn.disabled = batch; // batch keeps buttons locked until the batch ends
     btn.textContent = oldText;
     progress.classList.add('hidden');
-    renderClips(); // re-enable preview/export buttons with fresh state
-    updateVideoReadyUI();
-    loadHistory();
   }
 }
+
+/* Export All: sequential batch with current settings. Each clip spends
+   credits on recording start as usual; a failed clip is reported and the
+   batch continues, stopping immediately only on insufficient credits.
+   User can cancel between clips. Rendering is realtime-bound. */
+let batchCancelRequested = false;
+async function exportAllClips() {
+  if (exporting) { toast('One export at a time — wait for the current export to finish.'); return; }
+  if (!clips.length) { toast('No clips yet — find clips first (step 2).'); return; }
+  if (!videoFile || !Number.isFinite(player.duration) || player.duration <= 0) {
+    toast('Re-add the same video above (step 1) before exporting.', 7000);
+    return;
+  }
+  const list = clips.slice();
+  const btn = $('exportAllBtn'), cancelBtn = $('cancelBatchBtn'), prog = $('batchProgress');
+  exporting = true;
+  batchCancelRequested = false;
+  updateVideoReadyUI();
+  document.querySelectorAll('[data-act="preview"], [data-act="export"]')
+    .forEach(b => { b.disabled = true; });
+  if (btn) { btn.disabled = true; }
+  if (cancelBtn) { cancelBtn.classList.remove('hidden'); cancelBtn.disabled = false; cancelBtn.textContent = '✕ Cancel batch'; }
+  const done = [], failed = [];
+  let cancelled = false, stoppedForCredits = false;
+  try {
+    await acquireExportWakeLock(); // held across the whole batch prep+render
+    for (let i = 0; i < list.length; i++) {
+      if (batchCancelRequested) { cancelled = true; break; }
+      const label = `Exporting ${i + 1}/${list.length}…`;
+      if (prog) prog.textContent = label;
+      if (btn) btn.textContent = `⏳ ${label}`;
+      await waitUntilVisible((st) => { if (prog) prog.textContent = st; });
+      await yieldMainThread();
+      const cardBtn = document.querySelectorAll('[data-act="export"]')[i] || btn;
+      const cardProg = document.querySelectorAll('.clip progress')[i] || document.createElement('progress');
+      const result = await exportClip(list[i], i, cardBtn, cardProg, { batch: true });
+      if (result?.ok) done.push(i + 1);
+      else {
+        failed.push({ n: i + 1, error: result?.error || 'failed' });
+        if (result?.insufficient) { stoppedForCredits = true; break; }
+      }
+      await yieldMainThread(); // breathe between clips; SFX buffers stay cached
+    }
+  } finally {
+    exporting = false;
+    releaseExportWakeLock();
+    if (cancelBtn) cancelBtn.classList.add('hidden');
+    if (btn) { btn.disabled = false; btn.textContent = '⬇ Export all clips'; }
+    if (prog) prog.textContent = '';
+    renderClips();
+    updateVideoReadyUI();
+    loadHistory();
+    loadLibrary().catch(() => {});
+  }
+  const parts = [`Export all ${cancelled ? 'cancelled' : 'done'}: ${done.length}/${list.length} exported.`];
+  if (stoppedForCredits) parts.push('Stopped: not enough credits for the next clip.');
+  if (failed.length) parts.push('Failed: ' + failed.map(f => `#${f.n} (${f.error})`).join(', ') + '.');
+  if (done.length) parts.push('Saved to 📚 Library.');
+  toast(parts.join(' '), 12000);
+}
+$('exportAllBtn')?.addEventListener('click', exportAllClips);
+$('cancelBatchBtn')?.addEventListener('click', (e) => {
+  batchCancelRequested = true;
+  e.currentTarget.disabled = true;
+  e.currentTarget.textContent = 'Cancelling after current clip…';
+  toast('Batch will cancel after the current clip finishes.');
+});
 
 async function renderClip(clip, format, quality, index, onProgress, onStatus, hooks = {}) {
   const dur = clip.end - clip.start;
@@ -1804,10 +2111,13 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
   const captionsOn = $('captionsToggle')?.checked !== false;
   const textStyle = TEXT_STYLES[$('textStyle')?.value] || TEXT_STYLES.hype;
   const videoFilter = VIDEO_FILTERS[$('filterSelect')?.value] || 'none';
+  const facecamPos = $('facecamPos')?.value || 'centre';
+  const splitScreen = format === '9:16-split';
   const typedCaption = clip.caption?.trim();
 
   let peaks = [], sched = [], bins = null;
   const needBins = fxOn || sfxOn || (captionsOn && typedCaption);
+  await yieldMainThread();
   // auto subtitles first (before recording, model disposed after) —
   // typed caption text always wins as the manual override
   if (captionsOn && !typedCaption) {
@@ -1820,21 +2130,26 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
       toast(`Auto subtitles unavailable (${e.message || 'error'}) — exporting without captions. Tip: type captions in the box to override.`, 7000);
     }
   }
+  await yieldMainThread();
   // analyse the clip's audio once: peaks for zoom/flash/SFX, energy for typed captions
+  // (skipped entirely when effects + SFX + captions are all off = faster start)
   if (needBins) {
     if (!bins) bins = await clipEnergyBins(clip, onStatus);
+    await yieldMainThread();
     if (fxOn || sfxOn) {
       peaks = findPeaks(bins, dur);
       if (!bins) toast('Could not analyse this clip\'s audio — zoom/flash timing skipped, export continues.', 5000);
     }
+    await yieldMainThread();
     if (captionsOn && typedCaption) sched = captionSchedule(clip.caption, dur, bins);
+    await yieldMainThread();
   }
 
   return new Promise((resolve, reject) => {
     const [W, H] = exportDims(format, quality);
     const canvas = document.createElement('canvas');
     canvas.width = W; canvas.height = H;
-    const ctx = canvas.getContext('2d', { alpha: false });
+    const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true }); // lower-latency canvas for realtime capture
     const pair = COLOUR_PAIRS[index % COLOUR_PAIRS.length];
     const fullFrame = format === '9:16-full' || format === '16:9';
 
@@ -1858,15 +2173,12 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: quality === 'hd' ? 10_000_000 : 5_000_000 });
     const chunks = [];
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    let watchdog = null, safetyTimer = null, heartbeat = null, wakeLock = null;
+    let watchdog = null, safetyTimer = null, heartbeat = null;
     let recording = false, finishing = false;
-    const releaseWakeLock = () => {
-      if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
-    };
     const cleanupTimers = () => {
       clearInterval(watchdog); clearTimeout(safetyTimer); clearInterval(heartbeat);
       recording = false;
-      releaseWakeLock();
+      // wake lock is held from prep start and released by exportClip/batch
     };
     rec.onstop = () => {
       cleanupTimers();
@@ -1908,10 +2220,14 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
     bgCanvas.width = 180;
     bgCanvas.height = Math.max(2, Math.round(180 * H / W));
     const bgCtx = bgCanvas.getContext('2d', { alpha: false });
-    let bgUpdatedAt = 0;
+    let bgUpdatedAt = 0, bgLastTime = -1;
     const refreshBackdrop = (now) => {
-      if (now - bgUpdatedAt < 100 || !player.videoWidth) return;
+      // refresh only when the picture actually changed (playhead moved)
+      if (!player.videoWidth) return;
+      if (now - bgUpdatedAt < 100) return;
+      if (bgLastTime >= 0 && Math.abs(player.currentTime - bgLastTime) < 0.08) return;
       bgUpdatedAt = now;
+      bgLastTime = player.currentTime;
       bgCtx.save();
       bgCtx.filter = 'blur(6px) brightness(0.8)' + (videoFilter !== 'none' ? ' ' + videoFilter : '');
       drawCover(bgCtx, player, bgCanvas.width, bgCanvas.height);
@@ -1939,7 +2255,9 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
         if (z !== 1) { ctx.translate(W / 2, H / 2); ctx.scale(z, z); ctx.translate(-W / 2, -H / 2); }
       }
       let front = null;
-      if (fullFrame) {
+      if (splitScreen) {
+        drawSplitScreen(ctx, player, W, H, facecamPos, videoFilter);
+      } else if (fullFrame) {
         if (videoFilter !== 'none') ctx.filter = videoFilter;
         drawCover(ctx, player, W, H); // 9:16 full-frame / 16:9: centre-crop, no blur bars
         if (videoFilter !== 'none') ctx.filter = 'none';
@@ -1960,7 +2278,8 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
       }
 
       // --- text: hook title on top, word captions mid-frame ---
-      drawTitle(ctx, clip.title, pair, W, front ? front.y : 0, textStyle);
+      drawTitle(ctx, clip.title, pair, W, front ? front.y : 0, textStyle,
+        splitScreen ? H * (1015 / 1920) : null); // ZANZG Layout A: title on the divider
       if (sched.length) drawCaption(ctx, sched, t, W, H, textStyle);
 
       const pct = Math.min(100, Math.round((t / dur) * 100));
@@ -1982,8 +2301,9 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
       startAttempted = true;
       try {
         player.playbackRate = 1; // analysis capture may have sped it up
-        await audioCtx.resume();
-        // preload SFX before playback so scheduling is exact
+        await yieldMainThread();
+        // preload SFX before playback so scheduling is exact (decoded
+        // buffers are cached globally, so batches decode only once)
         let whoosh = null, pop = null, ting = null;
         if (sfxOn) {
           [whoosh, pop, ting] = await Promise.all([
@@ -1992,15 +2312,42 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
             hype ? loadSfx('ting').catch(() => null) : Promise.resolve(null)
           ]);
         }
+        await yieldMainThread();
         /* Start recording only once the video is actually playing, so the
-           recorded audio and video begin together (no delayed speech). */
-        const playing = new Promise((res) => {
-          const done = () => { player.removeEventListener('playing', done); res(); };
-          player.addEventListener('playing', done);
-          setTimeout(done, 2000); // never hang waiting for the event
-        });
-        await safePlay(); // retries once on AbortError instead of failing
-        await playing;
+           recorded audio and video begin together (no delayed speech).
+           Never play() while hidden; if play() is still interrupted
+           (frozen page / lost activation), offer tap-to-continue with
+           fresh user activation instead of failing the export. */
+        const startPlayback = async () => {
+          await waitUntilVisible(onStatus);
+          await yieldMainThread();
+          if (Math.abs(player.currentTime - clip.start) > 0.25) {
+            await seekPlayer(clip.start, 3000); // seek may not have landed while hidden
+            await yieldMainThread();
+          }
+          await audioCtx.resume();
+          const playing = new Promise((res) => {
+            const done = () => { player.removeEventListener('playing', done); res(); };
+            player.addEventListener('playing', done);
+            setTimeout(done, 2000); // never hang waiting for the event
+          });
+          await safePlay(); // retries once on AbortError
+          await playing;
+        };
+        try {
+          await startPlayback();
+        } catch (e) {
+          if (!isPlayInterruptedError(e)) throw e;
+          const tapped = await waitForTapToStart(onStatus);
+          if (!tapped) {
+            const err = new Error('Export paused because the page was frozen or backgrounded. Tap Export again and keep this tab open.');
+            err.stage = 'start';
+            throw err;
+          }
+          onStatus?.('⏳ Starting…');
+          await startPlayback(); // fresh user activation from the tap
+        }
+        await yieldMainThread();
         // Charge only now: video is playing and the recorder is ready.
         // If the spend fails (e.g. balance changed), abort before recording.
         if (hooks.onRecordingStarted) {
@@ -2013,7 +2360,7 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
         }
         // Keep the screen on while rendering — screen-off/hidden tab is a
         // prime cause of frozen exported frames. Best-effort only.
-        try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) { wakeLock = null; }
+        await acquireExportWakeLock(); // re-acquire if browser released it while hidden
         recording = true;
         rec.start(250);
         if (sfxOn) {
@@ -2076,7 +2423,10 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
     };
     (async () => {
       await safePause();                    // settle any pending play first
+      await waitUntilVisible(onStatus);     // pause prep while tab hidden
+      await yieldMainThread();
       await seekPlayer(clip.start, 3000);   // await seek (timeout-guarded)
+      await yieldMainThread();
       begin();
     })().catch((e) => { if (!e.stage) e.stage = 'start'; reject(e); });
   });
@@ -2251,6 +2601,7 @@ function collectSettings() {
     sfxStyle: $('sfxStyle').value,
     filter: $('filterSelect').value,
     textStyle: $('textStyle').value,
+    facecamPos: $('facecamPos')?.value,
     fx: $('fxToggle').checked,
     captions: $('captionsToggle').checked
   };
@@ -2267,6 +2618,7 @@ function applySettings(st) {
   setSelectValue('sfxStyle', st.sfxStyle);
   setSelectValue('filterSelect', st.filter);
   setSelectValue('textStyle', st.textStyle);
+  setSelectValue('facecamPos', st.facecamPos);
   const len = Number(st.clipLen), count = Number(st.clipCount);
   if (Number.isFinite(len) && len > 0) $('clipLen').value = Math.min(60, Math.max(10, len));
   if (Number.isFinite(count) && count > 0) $('clipCount').value = Math.min(20, Math.max(1, count));
@@ -2296,7 +2648,7 @@ function restoreWorkState() {
 }
 function initWorkStatePersistence() {
   ['modeSelect', 'clipLen', 'clipCount', 'formatSelect', 'qualitySelect',
-   'sfxStyle', 'filterSelect', 'textStyle', 'fxToggle', 'captionsToggle']
+   'sfxStyle', 'filterSelect', 'textStyle', 'facecamPos', 'fxToggle', 'captionsToggle']
     .forEach(id => {
       const el = $(id);
       if (!el) return;
@@ -2376,6 +2728,78 @@ function downloadLibraryClip(rec) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
+/* Download All: single ZIP via lazily-loaded JSZip (mobile browsers often
+   block multiple automatic downloads). Falls back to sequential downloads
+   with delays if the CDN/ZIP generation fails. */
+let jsZipPromise = null;
+function loadJSZip() {
+  if (window.JSZip) return Promise.resolve(window.JSZip);
+  if (!jsZipPromise) {
+    jsZipPromise = new Promise((resolve, reject) => {
+      const sc = document.createElement('script');
+      sc.src = 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js';
+      sc.onload = () => window.JSZip ? resolve(window.JSZip) : reject(new Error('ZIP library failed to load'));
+      sc.onerror = () => reject(new Error('ZIP library failed to load (offline?)'));
+      document.head.appendChild(sc);
+    });
+    jsZipPromise.catch(() => { jsZipPromise = null; });
+  }
+  return jsZipPromise;
+}
+function uniqueLibraryFilenames(rows) {
+  const seen = new Map();
+  return rows.map(rec => {
+    const name = libraryFilename(rec);
+    const n = (seen.get(name) || 0) + 1;
+    seen.set(name, n);
+    if (n === 1) return name;
+    const dot = name.lastIndexOf('.');
+    return dot > 0 ? `${name.slice(0, dot)}_${n}${name.slice(dot)}` : `${name}_${n}`;
+  });
+}
+async function downloadAllLibrary() {
+  const btn = $('downloadAllBtn');
+  const oldText = btn?.textContent;
+  try {
+    const rows = await getLibraryClips();
+    if (!rows.length) { toast('Library is empty — export a clip first.'); return; }
+    if (btn) btn.disabled = true;
+    const names = uniqueLibraryFilenames(rows);
+    try {
+      if (btn) btn.textContent = '⏳ Zipping…';
+      const JSZip = await loadJSZip();
+      const zip = new JSZip();
+      rows.forEach((rec, i) => zip.file(names[i], rec.blob));
+      const blob = await zip.generateAsync(
+        { type: 'blob', compression: 'STORE' }, // videos don't compress; STORE is fast + light
+        (meta) => { if (btn) btn.textContent = `⏳ Zipping… ${Math.round(meta.percent)}%`; }
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `auto-clipping-library-${rows.length}-clips.zip`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      toast(`Downloaded ${rows.length} clip${rows.length === 1 ? '' : 's'} as one ZIP.`);
+    } catch (zipErr) {
+      // Fallback: sequential individual downloads (browser may ask/block)
+      toast(`ZIP failed (${zipErr.message}) — downloading clips one by one instead. Allow multiple downloads if asked.`, 9000);
+      for (let i = 0; i < rows.length; i++) {
+        if (btn) btn.textContent = `⏳ Downloading ${i + 1}/${rows.length}…`;
+        downloadLibraryClip(rows[i]);
+        await new Promise(r => setTimeout(r, 700));
+        await yieldMainThread();
+      }
+      toast(`Downloaded ${rows.length} clip${rows.length === 1 ? '' : 's'} individually.`);
+    }
+  } catch (e) {
+    toast('Download all failed: ' + e.message, 9000);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = oldText; }
+  }
+}
+$('downloadAllBtn')?.addEventListener('click', downloadAllLibrary);
+
 function previewLibraryClip(rec) {
   const vid = $('libraryPlayer');
   if (!vid) return;
