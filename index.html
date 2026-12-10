@@ -3,70 +3,358 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Auto Clipping</title>
+<meta name="theme-color" content="#0a0a18">
+<title>Auto Clipping — Turn long videos into viral vertical clips</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%237c3aed'/%3E%3Cstop offset='1' stop-color='%23ec4899'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='url(%23g)'/%3E%3Cpath d='M26 20l20 12-20 12z' fill='white'/%3E%3C/svg%3E">
 <style>
+/* ============================================================
+   Auto Clipping — visual theme
+   Deep violet-black, violet→pink gradient accent, glass cards.
+   Visual only: every ID/class hook used by app.js is preserved.
+   ============================================================ */
 :root{
-  --bg:#0e0f13; --card:#1a1d24; --card2:#23262f; --text:#f2f3f5; --muted:#9aa0ab;
-  --accent:#ffc20e; --accent2:#f5285a; --line:#2e323d; --ok:#37c978; --bad:#ff5a5a;
+  --bg:#07071a;
+  --bg2:#0d0d24;
+  --card:rgba(255,255,255,.045);
+  --card2:rgba(255,255,255,.07);
+  --inset:rgba(0,0,0,.35);
+  --text:#f5f3ff;
+  --muted:#b3b0d1;
+  --faint:#8b88ad;
+  --violet:#7c3aed;
+  --pink:#ec4899;
+  --cyan:#22d3ee;
+  --grad:linear-gradient(120deg,#7c3aed 0%,#c026d3 55%,#ec4899 100%);
+  --line:rgba(255,255,255,.10);
+  --line-soft:rgba(255,255,255,.07);
+  --ok:#34d399;
+  --bad:#fb7185;
+  --radius:20px;
+  --radius-s:14px;
+  --shadow:0 18px 40px rgba(0,0,0,.45);
+  --ring:0 0 0 3px rgba(167,139,250,.35);
 }
 *{box-sizing:border-box}
-body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text)}
+html{scrollbar-color:#3b3670 var(--bg)}
+body{
+  margin:0;
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:
+    radial-gradient(900px 520px at 85% -10%,rgba(236,72,153,.20),transparent 60%),
+    radial-gradient(900px 560px at -10% 0%,rgba(124,58,237,.28),transparent 60%),
+    radial-gradient(700px 500px at 50% 115%,rgba(34,211,238,.10),transparent 60%),
+    linear-gradient(180deg,var(--bg2),var(--bg) 320px);
+  background-attachment:fixed;
+  color:var(--text);
+  min-height:100vh;
+  -webkit-font-smoothing:antialiased;
+}
 .hidden{display:none!important}
-.muted{color:var(--muted);font-size:.9rem}
-.view{max-width:880px;margin:0 auto;padding:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin:14px 0}
-h1{margin:.2em 0} h2{margin:.1em 0 .6em;font-size:1.1rem}
-label{display:block;font-size:.9rem;color:var(--muted);margin:10px 0}
-input,select{width:100%;margin-top:5px;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--text);font-size:1rem;min-height:48px}
-.btn{appearance:none;border:1px solid var(--line);background:var(--card2);color:var(--text);border-radius:10px;padding:12px 16px;font-size:1rem;min-height:48px;cursor:pointer}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:#171205;font-weight:700}
-.btn.big{width:100%;margin-top:8px}
-.btn.small{min-height:40px;padding:8px 12px;font-size:.9rem}
-.btn:disabled{opacity:.5}
-.tabs{display:flex;gap:8px;margin:12px 0}
-.tab{flex:1;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--muted);font-size:1rem;min-height:48px;cursor:pointer}
-.tab.active{color:var(--text);border-color:var(--accent);font-weight:700}
-.auth-card{max-width:480px;margin:30px auto}
-.msg{min-height:1.2em;font-size:.92rem}
+.muted{color:var(--muted);font-size:.9rem;line-height:1.5}
+.grad-text{
+  background:var(--grad);
+  -webkit-background-clip:text;background-clip:text;
+  -webkit-text-fill-color:transparent;color:transparent;
+}
+.view{max-width:920px;margin:0 auto;padding:18px 16px 48px}
+
+/* ---------- brand / logo ---------- */
+.logo-mark{
+  width:64px;height:64px;border-radius:19px;flex:none;
+  display:grid;place-items:center;
+  background:var(--grad);
+  box-shadow:0 14px 34px rgba(192,38,211,.45),inset 0 1px 0 rgba(255,255,255,.35);
+}
+.logo-mark svg{width:34px;height:34px}
+.logo-mark.small{width:38px;height:38px;border-radius:12px;box-shadow:0 8px 20px rgba(192,38,211,.4),inset 0 1px 0 rgba(255,255,255,.35)}
+.logo-mark.small svg{width:21px;height:21px}
+
+/* ---------- auth / login ---------- */
+.auth-view{max-width:560px;padding-top:44px}
+.hero{text-align:center;margin-bottom:26px}
+.hero .logo-mark{margin:0 auto 18px}
+.wordmark{
+  margin:0;font-size:2.6rem;font-weight:850;letter-spacing:-.02em;line-height:1.05;
+}
+.tagline{color:var(--muted);font-size:1.02rem;line-height:1.55;margin:14px auto 0;max-width:440px}
+.feature-chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:18px}
+.chip{
+  font-size:.84rem;font-weight:600;color:var(--text);
+  background:var(--card2);border:1px solid var(--line);
+  padding:8px 13px;border-radius:999px;
+  backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+}
+.auth-card{padding:24px 22px}
+.auth-foot{text-align:center;margin-top:16px;font-size:.84rem;color:var(--faint)}
+.plans-wrap{margin-top:22px;border-top:1px solid var(--line-soft);padding-top:16px}
+.plans-wrap:has(#plansPreview:empty){display:none}
+.plans-title{
+  margin:0 0 10px;font-size:.78rem;font-weight:700;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--faint);
+}
+#plansPreview{display:grid;gap:10px}
+.planbox{
+  border:1px solid var(--line);border-radius:var(--radius-s);
+  padding:14px 16px;background:var(--card2);
+}
+.planbox .price{
+  font-size:1.25rem;font-weight:850;
+  background:var(--grad);
+  -webkit-background-clip:text;background-clip:text;
+  -webkit-text-fill-color:transparent;color:transparent;
+}
+
+/* ---------- cards & headings ---------- */
+.card{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:var(--radius);
+  padding:22px;
+  margin:16px 0;
+  box-shadow:var(--shadow);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+}
+h1{margin:.2em 0}
+h2{
+  margin:0 0 16px;font-size:1.14rem;font-weight:800;letter-spacing:-.01em;
+  display:flex;align-items:center;gap:11px;
+}
+.step-num{
+  width:29px;height:29px;border-radius:10px;flex:none;
+  display:inline-grid;place-items:center;
+  background:var(--grad);color:#fff;
+  font-size:.92rem;font-weight:850;
+  box-shadow:0 8px 18px rgba(192,38,211,.4),inset 0 1px 0 rgba(255,255,255,.35);
+}
+
+/* ---------- forms ---------- */
+label{display:block;font-size:.86rem;font-weight:600;color:var(--muted);margin:12px 0;letter-spacing:.01em}
+input,select,textarea{
+  width:100%;margin-top:7px;padding:13px 14px;
+  border-radius:var(--radius-s);
+  border:1px solid var(--line);
+  background:var(--inset);
+  color:var(--text);
+  font-size:1rem;font-family:inherit;
+  min-height:50px;
+  transition:border-color .18s ease,box-shadow .18s ease,background .18s ease;
+}
+input::placeholder,textarea::placeholder{color:var(--faint)}
+input:focus,select:focus,textarea:focus{
+  outline:none;border-color:#a78bfa;box-shadow:var(--ring);
+  background:rgba(0,0,0,.5);
+}
+select{
+  appearance:none;-webkit-appearance:none;
+  padding-right:42px;cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23b3b0d1' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 14px center;
+}
+select option{background:#171733;color:var(--text)}
+textarea{resize:vertical;line-height:1.45}
+.msg{min-height:1.25em;font-size:.92rem;margin:10px 0 0;line-height:1.45}
 .msg.err{color:var(--bad)} .msg.ok{color:var(--ok)}
-.topbar{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap}
-.brand{font-weight:800;font-size:1.15rem}
-.topbar-right{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.badge{background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:.85rem}
-.badge.credits{border-color:var(--accent);color:var(--accent);font-weight:700}
-.badge.owner{background:var(--accent2);border-color:var(--accent2);color:#fff;font-weight:700}
-.whoami{margin:6px 2px 0}
-.dropzone{border:2px dashed var(--line);border-radius:12px;padding:28px;text-align:center;cursor:pointer}
-.dropzone.over{border-color:var(--accent)}
-video{width:100%;border-radius:12px;margin-top:12px;background:#000}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.manual-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:12px}
-.clip{border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0;background:var(--card2)}
-.clip .times{color:var(--muted);font-size:.88rem}
-.clip input.title{font-weight:700;text-transform:uppercase}
-.clip .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
-table{width:100%;border-collapse:collapse;font-size:.9rem}
-th,td{border-bottom:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}
-.planbox{border:1px solid var(--line);border-radius:12px;padding:12px;margin:10px 0;background:var(--card2)}
-.planbox .price{font-size:1.2rem;font-weight:800;color:var(--accent)}
-.inline-form{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
-.inline-form input{width:auto;flex:1;min-width:90px;min-height:44px}
-.inline-form .btn{min-height:44px}
-.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--card2);border:1px solid var(--accent);color:var(--text);padding:12px 18px;border-radius:999px;z-index:50;max-width:92vw;text-align:center}
-progress{width:100%;height:10px}
 
-textarea{width:100%;margin-top:8px;padding:12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--text);font-size:1rem;font-family:inherit;resize:vertical}
+/* ---------- buttons ---------- */
+.btn{
+  appearance:none;cursor:pointer;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--text);
+  border-radius:var(--radius-s);
+  padding:12px 18px;
+  font-size:1rem;font-weight:650;font-family:inherit;
+  min-height:50px;
+  transition:transform .15s ease,box-shadow .15s ease,border-color .15s ease,background .15s ease,opacity .15s ease;
+}
+.btn:hover{border-color:rgba(255,255,255,.28);transform:translateY(-1px)}
+.btn:active{transform:translateY(0) scale(.985)}
+.btn.primary{
+  background:var(--grad);border-color:transparent;color:#fff;font-weight:800;
+  box-shadow:0 12px 28px rgba(192,38,211,.42),inset 0 1px 0 rgba(255,255,255,.35);
+}
+.btn.primary:hover{box-shadow:0 16px 34px rgba(192,38,211,.55),inset 0 1px 0 rgba(255,255,255,.35)}
+.btn.ghost{background:transparent}
+.btn.big{width:100%;margin-top:14px;min-height:56px;font-size:1.05rem;border-radius:16px}
+.btn.small{min-height:44px;padding:9px 14px;font-size:.9rem;border-radius:12px}
+.btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:none}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+
+/* ---------- tabs (segmented pill) ---------- */
+.tabs{
+  display:flex;gap:4px;margin:14px 0;padding:5px;
+  background:rgba(0,0,0,.38);
+  border:1px solid var(--line-soft);
+  border-radius:16px;
+}
+.tab{
+  flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;
+  padding:11px 6px;border-radius:12px;border:1px solid transparent;
+  background:transparent;color:var(--muted);
+  font-size:.96rem;font-weight:650;font-family:inherit;
+  min-height:48px;cursor:pointer;white-space:nowrap;
+  transition:background .18s ease,color .18s ease,box-shadow .18s ease;
+}
+.tab:hover{color:var(--text)}
+.tab.active{
+  color:#fff;font-weight:800;
+  background:var(--grad);
+  box-shadow:0 8px 20px rgba(192,38,211,.4),inset 0 1px 0 rgba(255,255,255,.3);
+}
+.auth-tabs{margin-top:0}
+
+/* ---------- top bar ---------- */
+.topbar{
+  position:sticky;top:12px;z-index:40;
+  display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:12px 14px;
+  background:rgba(13,13,36,.72);
+  border:1px solid var(--line);
+  border-radius:18px;
+  box-shadow:var(--shadow);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+}
+.brand{display:flex;align-items:center;gap:11px;font-weight:850;font-size:1.16rem;letter-spacing:-.01em}
+.topbar-right{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.badge{
+  background:var(--card2);border:1px solid var(--line);
+  border-radius:999px;padding:7px 13px;font-size:.85rem;font-weight:650;
+  min-height:36px;display:inline-flex;align-items:center;
+}
+.badge.credits{
+  border-color:rgba(236,72,153,.55);color:#fda4cf;font-weight:800;
+  background:rgba(236,72,153,.12);
+}
+.badge.owner{
+  background:var(--grad);border-color:transparent;color:#fff;font-weight:850;
+  letter-spacing:.06em;
+}
+.whoami{margin:12px 4px 0;font-size:.86rem;color:var(--faint)}
+.main-tabs{margin-top:16px}
+
+/* ---------- clipper ---------- */
+.dropzone{
+  border:2px dashed rgba(167,139,250,.45);
+  border-radius:18px;padding:34px 20px;text-align:center;cursor:pointer;
+  background:radial-gradient(420px 200px at 50% 0%,rgba(124,58,237,.16),transparent 70%),rgba(0,0,0,.22);
+  transition:border-color .18s ease,background .18s ease,transform .15s ease;
+}
+.dropzone:hover{border-color:rgba(236,72,153,.65)}
+.dropzone.over{border-color:var(--pink);background:rgba(236,72,153,.12);transform:scale(1.01)}
+.drop-icon{
+  width:58px;height:58px;margin:0 auto 12px;border-radius:18px;
+  display:grid;place-items:center;font-size:1.65rem;
+  background:var(--card2);border:1px solid var(--line);
+}
+.drop-title{margin:0;font-size:1.06rem;font-weight:800}
+.drop-sub{margin:6px 0 0}
+video{
+  width:100%;border-radius:16px;margin-top:14px;background:#000;
+  border:1px solid var(--line-soft);
+  box-shadow:0 14px 34px rgba(0,0,0,.5);
+}
+#videoInfo{margin:10px 2px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:6px 14px}
+.grid label{margin:8px 0}
+#findBtn{width:100%;margin-top:14px}
+.manual-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px}
+.manual-row .btn{flex:1 1 auto}
+#manualRange{flex-basis:100%;font-size:.88rem}
+
+/* export-settings toggles / selects */
+.toggles{display:flex;flex-direction:column;gap:9px;margin-top:14px}
+label.check{
+  display:flex;align-items:center;gap:12px;margin:0;padding:13px 15px;
+  border:1px solid var(--line-soft);border-radius:var(--radius-s);
+  background:rgba(0,0,0,.22);color:var(--text);
+  font-size:.99rem;font-weight:600;min-height:56px;cursor:pointer;
+  transition:border-color .18s ease,background .18s ease;
+}
+label.check:hover{border-color:rgba(167,139,250,.5)}
+label.check input[type="checkbox"]{
+  width:25px;height:25px;min-height:0;margin:0;flex:none;cursor:pointer;
+  accent-color:var(--pink);
+}
+label.check select{width:auto;flex:1;margin:0;min-height:48px;min-width:0}
+
+/* ---------- clip cards & library ---------- */
+.clip{
+  border:1px solid var(--line-soft);border-radius:16px;
+  padding:16px;margin:12px 0;
+  background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,.028));
+  box-shadow:0 10px 26px rgba(0,0,0,.32);
+}
+.clip .times{color:var(--muted);font-size:.88rem;font-weight:600;letter-spacing:.01em}
+.clip input.title{font-weight:800;text-transform:uppercase;letter-spacing:.02em}
 .clip textarea.caption{text-transform:uppercase}
-.toggles{display:flex;flex-direction:column;gap:4px;margin-top:12px}
-label.check{display:flex;align-items:center;gap:12px;margin:0;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--card2);color:var(--text);font-size:1rem;min-height:52px;cursor:pointer}
-label.check input{width:26px;height:26px;min-height:0;margin:0;accent-color:var(--accent);flex:none}
-label.check select{width:auto;flex:1;margin:0;min-height:44px}
-
-#clearClipsBtn{margin-top:12px}
+.clip .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.clip .row .btn{flex:1 1 auto}
+progress{
+  width:100%;height:10px;margin-top:12px;appearance:none;-webkit-appearance:none;
+  border:none;border-radius:999px;overflow:hidden;background:rgba(255,255,255,.10);
+}
+progress::-webkit-progress-bar{background:rgba(255,255,255,.10)}
+progress::-webkit-progress-value{background:var(--grad);border-radius:999px}
+progress::-moz-progress-bar{background:var(--grad);border-radius:999px}
+#clearClipsBtn{margin-top:14px}
 #libraryPlayer{max-height:62vh;object-fit:contain}
-.library-item .lib-title{font-weight:700;word-break:break-word}
-.library-item .lib-meta{color:var(--muted);font-size:.88rem;margin-top:4px}
-.library-item .row .btn{flex:1;min-height:48px}
+.library-item .lib-title{font-weight:800;word-break:break-word;font-size:1.02rem}
+.library-item .lib-meta{color:var(--muted);font-size:.88rem;margin-top:5px}
+.library-item .row .btn{flex:1;min-height:50px}
+#libraryStorage{font-weight:650}
+
+/* ---------- tables (history / owner) ---------- */
+table{
+  width:100%;border-collapse:collapse;font-size:.9rem;
+  display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;
+}
+th,td{border-bottom:1px solid var(--line-soft);padding:10px 8px;text-align:left;vertical-align:top;white-space:nowrap}
+th{
+  font-size:.74rem;font-weight:750;letter-spacing:.12em;text-transform:uppercase;
+  color:var(--faint);
+}
+tbody tr:hover td{background:rgba(255,255,255,.03)}
+.inline-form{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+.inline-form input{width:auto;flex:1;min-width:92px;min-height:46px;margin-top:0}
+.inline-form .btn{min-height:46px}
+
+/* ---------- toast ---------- */
+.toast{
+  position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));
+  transform:translateX(-50%);z-index:60;
+  background:rgba(20,18,48,.92);
+  border:1px solid rgba(167,139,250,.55);
+  color:var(--text);
+  padding:14px 20px;border-radius:999px;
+  box-shadow:0 18px 44px rgba(0,0,0,.6);
+  max-width:92vw;text-align:center;font-weight:600;line-height:1.4;
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+}
+
+/* ---------- responsive ---------- */
+@media (max-width:480px){
+  .view{padding:14px 12px 44px}
+  .auth-view{padding-top:30px}
+  .wordmark{font-size:2.2rem}
+  .card{padding:18px 16px;border-radius:18px}
+  .tab{font-size:.88rem;padding:10px 3px}
+  .brand-name{font-size:1.04rem}
+  .badge{padding:6px 10px;font-size:.8rem}
+  label.check{flex-wrap:wrap}
+  label.check select{flex-basis:100%}
+  .manual-row .btn{flex-basis:calc(50% - 4px)}
+  #addManualBtn{flex-basis:100%}
+}
+@media (min-width:760px){
+  .auth-view{padding-top:64px}
+  .wordmark{font-size:3rem}
+  .grid{grid-template-columns:repeat(auto-fit,minmax(210px,1fr))}
+  #plansPreview{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+}
+@media (prefers-reduced-motion:reduce){
+  *{transition:none!important}
+  .btn:hover,.dropzone.over{transform:none}
+}
 
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
@@ -74,11 +362,22 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
 <body>
 
 <!-- ============ AUTH VIEW ============ -->
-<section id="authView" class="view">
+<section id="authView" class="view auth-view">
+  <div class="hero">
+    <div class="logo-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 7.8 20 19"/><path d="M8.5 16.2 20 5"/></svg>
+    </div>
+    <h1 class="wordmark">Auto <span class="grad-text">Clipping</span></h1>
+    <p class="tagline">Turn long videos into viral vertical clips — right in your browser. Your video never leaves your device.</p>
+    <div class="feature-chips" aria-hidden="true">
+      <span class="chip">⚡ Auto-find moments</span>
+      <span class="chip">💬 Auto subtitles</span>
+      <span class="chip">📱 9:16 full-frame</span>
+    </div>
+  </div>
+
   <div class="card auth-card">
-    <h1>🎬 Auto Clipping</h1>
-    <p class="muted">Turn long videos into vertical clips — right in your browser. Your video never leaves your device.</p>
-    <div class="tabs">
+    <div class="tabs auth-tabs">
       <button id="tabLogin" class="tab active" type="button">Log in</button>
       <button id="tabRegister" class="tab" type="button">Register</button>
     </div>
@@ -92,25 +391,34 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
       <button id="authSubmit" class="btn primary big" type="submit">Log in</button>
       <p id="authMsg" class="msg"></p>
     </form>
-    <div id="plansPreview"></div>
+    <div class="plans-wrap">
+      <p class="plans-title">Plans</p>
+      <div id="plansPreview"></div>
+    </div>
   </div>
+  <p class="auth-foot muted">Clips render 100% on your device — nothing is uploaded.</p>
 </section>
 
 <!-- ============ APP VIEW ============ -->
 <section id="appView" class="view hidden">
   <header class="topbar">
-    <div class="brand">🎬 Auto Clipping</div>
+    <div class="brand">
+      <span class="logo-mark small" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M8.5 7.8 20 19"/><path d="M8.5 16.2 20 5"/></svg>
+      </span>
+      <span class="brand-name">Auto <span class="grad-text">Clipping</span></span>
+    </div>
     <div class="topbar-right">
       <span id="planBadge" class="badge">Free</span>
       <span id="balanceBadge" class="badge credits">⭐ 0 credits</span>
       <span id="ownerBadge" class="badge owner hidden">OWNER</span>
-      <button id="logoutBtn" class="btn small" type="button">Log out</button>
+      <button id="logoutBtn" class="btn small ghost" type="button">Log out</button>
     </div>
   </header>
   <p class="whoami muted" id="whoami"></p>
 
   <nav class="tabs main-tabs">
-    <button class="tab active" data-tab="clipper" type="button">Clipper</button>
+    <button class="tab active" data-tab="clipper" type="button">✂️ Clipper</button>
     <button class="tab" data-tab="library" type="button">📚 Library</button>
     <button class="tab" data-tab="history" type="button">My history</button>
     <button class="tab hidden" data-tab="owner" id="ownerTabBtn" type="button">Owner panel</button>
@@ -119,9 +427,11 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
   <!-- Clipper -->
   <div id="tab-clipper" class="tabpage">
     <div class="card">
-      <h2>1. Add your video</h2>
+      <h2><span class="step-num">1</span>Add your video</h2>
       <div id="dropzone" class="dropzone">
-        <p>📁 Tap to choose a video, or drop it here</p>
+        <div class="drop-icon" aria-hidden="true">📁</div>
+        <p class="drop-title">Tap to choose a video</p>
+        <p class="muted drop-sub">or drop it here — it never leaves your device</p>
         <input type="file" id="fileInput" accept="video/*" hidden>
       </div>
       <video id="player" controls playsinline class="hidden"></video>
@@ -129,7 +439,7 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
     </div>
 
     <div class="card" id="findCard">
-      <h2>2. Find clips</h2>
+      <h2><span class="step-num">2</span>Find clips</h2>
       <div class="grid">
         <label>How to find
           <select id="modeSelect">
@@ -146,7 +456,7 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
           <input type="number" id="clipCount" value="10" min="1" max="20">
         </label>
       </div>
-      <button id="findBtn" class="btn primary" type="button">Find clips</button>
+      <button id="findBtn" class="btn primary" type="button">⚡ Find clips</button>
       <p id="findMsg" class="msg"></p>
       <div class="manual-row">
         <button id="setStartBtn" class="btn" type="button">⏱ Set start here</button>
@@ -157,7 +467,7 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
     </div>
 
     <div class="card">
-      <h2>3. Export settings</h2>
+      <h2><span class="step-num">3</span>Export settings</h2>
       <div class="grid">
         <label>Format
           <select id="formatSelect">
@@ -209,10 +519,10 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
     </div>
 
     <div class="card">
-      <h2>4. Your clips</h2>
+      <h2><span class="step-num">4</span>Your clips</h2>
       <p id="restoredNote" class="msg hidden">↩️ Restored your saved clip list. Re-add the same video above to preview or export these clips.</p>
       <div id="clipList"><p class="muted">No clips yet. Add a video and tap “Find clips”.</p></div>
-      <button id="clearClipsBtn" class="btn small" type="button">🧹 Clear saved clips list</button>
+      <button id="clearClipsBtn" class="btn small ghost" type="button">🧹 Clear saved clips list</button>
     </div>
   </div>
 
