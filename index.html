@@ -96,6 +96,7 @@
       <div class="grid">
         <label>Format
           <select id="formatSelect">
+            <option value="9:16-full" selected>📱 Vertical 9:16 FULL-FRAME (no blur)</option>
             <option value="9:16">📱 Vertical 9:16 (blur fill)</option>
             <option value="1:1">⬛ Square 1:1</option>
             <option value="16:9">🖥 Wide 16:9</option>
@@ -108,6 +109,12 @@
           </select>
         </label>
       </div>
+      <div class="toggles">
+        <label class="check"><input type="checkbox" id="sfxToggle" checked> 🔊 SFX (whoosh + pop)</label>
+        <label class="check"><input type="checkbox" id="fxToggle" checked> ⚡ Zoom punch + flash on big moments</label>
+        <label class="check"><input type="checkbox" id="captionsToggle" checked> 💬 Word-by-word captions</label>
+      </div>
+      <p class="muted">Captions: type what is said in each clip's caption box below — words appear one at a time, timed to the voice.</p>
     </div>
 
     <div class="card">
