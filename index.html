@@ -62,6 +62,12 @@ label.check{display:flex;align-items:center;gap:12px;margin:0;padding:12px;borde
 label.check input{width:26px;height:26px;min-height:0;margin:0;accent-color:var(--accent);flex:none}
 label.check select{width:auto;flex:1;margin:0;min-height:44px}
 
+#clearClipsBtn{margin-top:12px}
+#libraryPlayer{max-height:62vh;object-fit:contain}
+.library-item .lib-title{font-weight:700;word-break:break-word}
+.library-item .lib-meta{color:var(--muted);font-size:.88rem;margin-top:4px}
+.library-item .row .btn{flex:1;min-height:48px}
+
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 </head>
@@ -105,6 +111,7 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
 
   <nav class="tabs main-tabs">
     <button class="tab active" data-tab="clipper" type="button">Clipper</button>
+    <button class="tab" data-tab="library" type="button">📚 Library</button>
     <button class="tab" data-tab="history" type="button">My history</button>
     <button class="tab hidden" data-tab="owner" id="ownerTabBtn" type="button">Owner panel</button>
   </nav>
@@ -203,7 +210,20 @@ label.check select{width:auto;flex:1;margin:0;min-height:44px}
 
     <div class="card">
       <h2>4. Your clips</h2>
+      <p id="restoredNote" class="msg hidden">↩️ Restored your saved clip list. Re-add the same video above to preview or export these clips.</p>
       <div id="clipList"><p class="muted">No clips yet. Add a video and tap “Find clips”.</p></div>
+      <button id="clearClipsBtn" class="btn small" type="button">🧹 Clear saved clips list</button>
+    </div>
+  </div>
+
+  <!-- Library -->
+  <div id="tab-library" class="tabpage hidden">
+    <div class="card">
+      <h2>📚 Library</h2>
+      <p class="muted">Exported clips are saved here automatically. They live on this device/browser only — clearing browser data deletes them.</p>
+      <p id="libraryStorage" class="muted">Loading…</p>
+      <video id="libraryPlayer" controls playsinline class="hidden"></video>
+      <div id="libraryList"><p class="muted">Loading…</p></div>
     </div>
   </div>
 
@@ -397,9 +417,10 @@ $('logoutBtn').addEventListener('click', async () => { await sb.auth.signOut(); 
 document.querySelectorAll('.main-tabs .tab').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('.main-tabs .tab').forEach(b => b.classList.toggle('active', b === btn));
-    ['clipper', 'history', 'owner'].forEach(name => {
+    ['clipper', 'library', 'history', 'owner'].forEach(name => {
       $('tab-' + name).classList.toggle('hidden', name !== btn.dataset.tab);
     });
+    if (btn.dataset.tab === 'library') loadLibrary();
     if (btn.dataset.tab === 'history') loadHistory();
     if (btn.dataset.tab === 'owner') loadOwner();
   });
@@ -409,6 +430,7 @@ document.querySelectorAll('.main-tabs .tab').forEach(btn => {
 const player = $('player');
 function loadVideo(file) {
   videoFile = file;
+  updateRestoredNote();
   if (videoURL) URL.revokeObjectURL(videoURL);
   videoURL = URL.createObjectURL(file);
   player.src = videoURL;
@@ -789,6 +811,8 @@ $('addManualBtn').addEventListener('click', () => {
 
 /* ================= clip list + export ================= */
 function renderClips() {
+  saveWorkState();
+  updateRestoredNote();
   const box = $('clipList');
   if (!clips.length) { box.innerHTML = '<p class="muted">No clips yet.</p>'; return; }
   box.innerHTML = '';
@@ -806,8 +830,8 @@ function renderClips() {
         <button class="btn small" data-act="remove" type="button">✕ Remove</button>
       </div>
       <progress class="hidden" max="100" value="0"></progress>`;
-    div.querySelector('.title').addEventListener('input', (e) => { clip.title = e.target.value; });
-    div.querySelector('.caption').addEventListener('input', (e) => { clip.caption = e.target.value; });
+    div.querySelector('.title').addEventListener('input', (e) => { clip.title = e.target.value; scheduleSaveWorkState(); });
+    div.querySelector('.caption').addEventListener('input', (e) => { clip.caption = e.target.value; scheduleSaveWorkState(); });
     div.querySelector('[data-act="preview"]').addEventListener('click', () => {
       player.currentTime = clip.start; player.play();
     });
@@ -1237,7 +1261,24 @@ async function exportClip(clip, index, btn, progress) {
     a.download = `clip_${String(index + 1).padStart(2, '0')}.${ext}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    toast(`Clip ${index + 1} exported. ${spend.balance} credits left.`);
+    let libraryMsg = ' Saved to 📚 Library.';
+    let libraryFailed = false;
+    try {
+      await saveClipToLibrary({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        title: (clip.title || '').trim(),
+        createdAt: Date.now(),
+        format, quality,
+        size: blob.size,
+        mime: blob.type || `video/${ext}`,
+        blob
+      });
+      loadLibrary().catch(() => {});
+    } catch (e) {
+      libraryFailed = true;
+      libraryMsg = ' ⚠️ Library save failed (browser storage full?) — your download still saved.';
+    }
+    toast(`Clip ${index + 1} exported.${libraryMsg} ${spend.balance} credits left.`, libraryFailed ? 8000 : 4000);
   } catch (err) {
     // No self-service refund: the server cannot verify a browser render
     // actually failed, so auto-refunds would let anyone loop
@@ -1566,7 +1607,262 @@ async function loadOwner() {
   }
 }
 
+
+/* ================= library + work-state persistence =================
+   Exported clips are stored as Blobs in IndexedDB so they survive a page
+   refresh (localStorage is far too small for video). The clip list and
+   settings are kept in localStorage. Everything here is device/browser
+   local only — nothing is uploaded, and clearing browser data deletes it. */
+
+/* --- pure helpers (unit-tested in Node) --- */
+// [pure-helpers-start]
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+function sanitizeWorkClip(c) {
+  if (!c) return null;
+  const start = Number(c.start), end = Number(c.end);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return null;
+  return {
+    start: Math.round(start * 10) / 10,
+    end: Math.round(end * 10) / 10,
+    title: String(c.title || '').slice(0, 60),
+    caption: String(c.caption || '').slice(0, 600)
+  };
+}
+function buildWorkState(clipList, settings) {
+  return {
+    v: 1,
+    clips: (Array.isArray(clipList) ? clipList : []).map(sanitizeWorkClip).filter(Boolean),
+    settings: (settings && typeof settings === 'object') ? { ...settings } : {}
+  };
+}
+function parseWorkState(raw) {
+  try {
+    const obj = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!obj || obj.v !== 1) return null;
+    return buildWorkState(obj.clips, obj.settings);
+  } catch (e) { return null; }
+}
+// [pure-helpers-end]
+
+/* --- work state (localStorage): clip list + find/export settings --- */
+const WORK_STATE_KEY = 'autoclip-work-state-v1';
+let saveStateTimer = null;
+
+function collectSettings() {
+  return {
+    mode: $('modeSelect').value,
+    clipLen: $('clipLen').value,
+    clipCount: $('clipCount').value,
+    format: $('formatSelect').value,
+    quality: $('qualitySelect').value,
+    sfxStyle: $('sfxStyle').value,
+    filter: $('filterSelect').value,
+    textStyle: $('textStyle').value,
+    fx: $('fxToggle').checked,
+    captions: $('captionsToggle').checked
+  };
+}
+function setSelectValue(id, value) {
+  const el = $(id);
+  if (el && [...el.options].some(o => o.value === value)) el.value = value;
+}
+function applySettings(st) {
+  if (!st) return;
+  setSelectValue('modeSelect', st.mode);
+  setSelectValue('formatSelect', st.format);
+  setSelectValue('qualitySelect', st.quality);
+  setSelectValue('sfxStyle', st.sfxStyle);
+  setSelectValue('filterSelect', st.filter);
+  setSelectValue('textStyle', st.textStyle);
+  const len = Number(st.clipLen), count = Number(st.clipCount);
+  if (Number.isFinite(len) && len > 0) $('clipLen').value = Math.min(60, Math.max(10, len));
+  if (Number.isFinite(count) && count > 0) $('clipCount').value = Math.min(20, Math.max(1, count));
+  if (typeof st.fx === 'boolean') $('fxToggle').checked = st.fx;
+  if (typeof st.captions === 'boolean') $('captionsToggle').checked = st.captions;
+}
+function saveWorkState() {
+  try {
+    localStorage.setItem(WORK_STATE_KEY, JSON.stringify(buildWorkState(clips, collectSettings())));
+  } catch (e) { /* storage full/blocked: persistence is best-effort, never break the app */ }
+}
+function scheduleSaveWorkState() {
+  clearTimeout(saveStateTimer);
+  saveStateTimer = setTimeout(saveWorkState, 250);
+}
+function updateRestoredNote() {
+  const note = $('restoredNote');
+  if (note) note.classList.toggle('hidden', !(clips.length && !videoFile));
+}
+function restoreWorkState() {
+  let state = null;
+  try { state = parseWorkState(localStorage.getItem(WORK_STATE_KEY)); } catch (e) { state = null; }
+  if (!state) return;
+  applySettings(state.settings);
+  clips = state.clips;
+  renderClips(); // also re-saves + shows the re-add-video note when needed
+}
+function initWorkStatePersistence() {
+  ['modeSelect', 'clipLen', 'clipCount', 'formatSelect', 'qualitySelect',
+   'sfxStyle', 'filterSelect', 'textStyle', 'fxToggle', 'captionsToggle']
+    .forEach(id => {
+      const el = $(id);
+      if (!el) return;
+      el.addEventListener('change', saveWorkState);
+      el.addEventListener('input', scheduleSaveWorkState);
+    });
+  $('clearClipsBtn')?.addEventListener('click', () => {
+    clips = [];
+    renderClips();
+    toast('Saved clips list cleared. Library clips are untouched.');
+  });
+  restoreWorkState();
+}
+
+/* --- library (IndexedDB): exported clip blobs --- */
+const LIBRARY_DB = 'autoclip-library';
+let libraryDbPromise = null;
+let libraryPreviewURL = null;
+let libraryPreviewId = null;
+
+function openLibraryDb() {
+  if (!libraryDbPromise) {
+    libraryDbPromise = new Promise((resolve, reject) => {
+      if (!window.indexedDB) { reject(new Error('IndexedDB not supported')); return; }
+      const req = indexedDB.open(LIBRARY_DB, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('clips')) db.createObjectStore('clips', { keyPath: 'id' });
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Could not open library'));
+      req.onblocked = () => reject(new Error('Library is blocked by another tab'));
+    });
+    libraryDbPromise.catch(() => { libraryDbPromise = null; });
+  }
+  return libraryDbPromise;
+}
+function idbTxDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Library storage error'));
+    tx.onabort = () => reject(tx.error || new Error('Library storage aborted (quota?)'));
+  });
+}
+async function saveClipToLibrary(record) {
+  const db = await openLibraryDb();
+  const tx = db.transaction('clips', 'readwrite');
+  tx.objectStore('clips').put(record);
+  await idbTxDone(tx);
+}
+async function getLibraryClips() {
+  const db = await openLibraryDb();
+  const rows = await new Promise((resolve, reject) => {
+    const req = db.transaction('clips', 'readonly').objectStore('clips').getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error || new Error('Could not read library'));
+  });
+  return rows.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+}
+async function deleteLibraryClip(id) {
+  const db = await openLibraryDb();
+  const tx = db.transaction('clips', 'readwrite');
+  tx.objectStore('clips').delete(id);
+  await idbTxDone(tx);
+}
+function libraryFilename(rec) {
+  const ext = (rec.mime || '').includes('mp4') ? 'mp4' : 'webm';
+  const base = (rec.title || 'clip').trim().toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'clip';
+  return `${base}.${ext}`;
+}
+function downloadLibraryClip(rec) {
+  const url = URL.createObjectURL(rec.blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = libraryFilename(rec);
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+function previewLibraryClip(rec) {
+  const vid = $('libraryPlayer');
+  if (!vid) return;
+  if (libraryPreviewURL) URL.revokeObjectURL(libraryPreviewURL);
+  libraryPreviewURL = URL.createObjectURL(rec.blob);
+  libraryPreviewId = rec.id;
+  vid.src = libraryPreviewURL;
+  vid.classList.remove('hidden');
+  vid.play().catch(() => {});
+  vid.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+async function loadLibrary() {
+  const box = $('libraryList');
+  const storageEl = $('libraryStorage');
+  if (!box) return;
+  try {
+    const rows = await getLibraryClips();
+    const total = rows.reduce((sum, r) => sum + (Number(r.size) || r.blob?.size || 0), 0);
+    let storageText = `${rows.length} clip${rows.length === 1 ? '' : 's'} · ${formatBytes(total)} in your library`;
+    try {
+      const est = await navigator.storage?.estimate?.();
+      if (est && est.quota) {
+        storageText += ` · browser storage ≈ ${formatBytes(est.usage || 0)} / ${formatBytes(est.quota)} used`;
+      }
+    } catch (e) { /* estimate is optional */ }
+    if (storageEl) storageEl.textContent = storageText;
+
+    if (!rows.length) {
+      box.innerHTML = '<p class="muted">No saved clips yet. Export a clip and it will appear here automatically.</p>';
+      return;
+    }
+    box.innerHTML = '';
+    rows.forEach(rec => {
+      const div = document.createElement('div');
+      div.className = 'clip library-item';
+      const when = rec.createdAt ? new Date(rec.createdAt).toLocaleString() : '';
+      const fmt = String(rec.format || '').replace('-full', ' full-frame');
+      div.innerHTML = `
+        <div class="lib-title">${esc(rec.title || 'Untitled clip')}</div>
+        <div class="lib-meta">${esc(when)} · ${esc(fmt)} · ${rec.quality === 'hd' ? 'HD 1080p' : 'Standard'} · ${formatBytes(rec.size || rec.blob?.size || 0)}</div>
+        <div class="row">
+          <button class="btn small" data-act="preview" type="button">▶ Preview</button>
+          <button class="btn small primary" data-act="download" type="button">⬇ Download</button>
+          <button class="btn small" data-act="delete" type="button">🗑 Delete</button>
+        </div>`;
+      div.querySelector('[data-act="preview"]').addEventListener('click', () => previewLibraryClip(rec));
+      div.querySelector('[data-act="download"]').addEventListener('click', () => downloadLibraryClip(rec));
+      div.querySelector('[data-act="delete"]').addEventListener('click', async () => {
+        try {
+          await deleteLibraryClip(rec.id);
+          if (libraryPreviewId === rec.id) {
+            const vid = $('libraryPlayer');
+            vid.pause(); vid.removeAttribute('src'); vid.load();
+            vid.classList.add('hidden');
+            if (libraryPreviewURL) URL.revokeObjectURL(libraryPreviewURL);
+            libraryPreviewURL = null; libraryPreviewId = null;
+          }
+          div.remove();
+          toast('Deleted from library.');
+          loadLibrary().catch(() => {});
+        } catch (e) {
+          toast('Could not delete: ' + e.message);
+        }
+      });
+      box.appendChild(div);
+    });
+  } catch (e) {
+    if (storageEl) storageEl.textContent = '';
+    box.innerHTML = '<p class="muted">⚠️ Could not open the library on this browser (storage may be blocked or full).</p>';
+  }
+}
+
 /* ================= boot ================= */
+initWorkStatePersistence();
 initAuth().catch(e => {
   $('authMsg').className = 'msg err';
   $('authMsg').textContent = 'Could not start: ' + e.message;
