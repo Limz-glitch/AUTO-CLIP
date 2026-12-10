@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Auto Clipping</title>
+<link rel="stylesheet" href="style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
+</head>
+<body>
+
+<!-- ============ AUTH VIEW ============ -->
+<section id="authView" class="view">
+  <div class="card auth-card">
+    <h1>🎬 Auto Clipping</h1>
+    <p class="muted">Turn long videos into vertical clips — right in your browser. Your video never leaves your device.</p>
+    <div class="tabs">
+      <button id="tabLogin" class="tab active" type="button">Log in</button>
+      <button id="tabRegister" class="tab" type="button">Register</button>
+    </div>
+    <form id="authForm">
+      <label>Email
+        <input type="email" id="authEmail" required autocomplete="email" placeholder="you@email.com">
+      </label>
+      <label>Password
+        <input type="password" id="authPassword" required autocomplete="current-password" placeholder="••••••••">
+      </label>
+      <button id="authSubmit" class="btn primary big" type="submit">Log in</button>
+      <p id="authMsg" class="msg"></p>
+    </form>
+    <div id="plansPreview"></div>
+  </div>
+</section>
+
+<!-- ============ APP VIEW ============ -->
+<section id="appView" class="view hidden">
+  <header class="topbar">
+    <div class="brand">🎬 Auto Clipping</div>
+    <div class="topbar-right">
+      <span id="planBadge" class="badge">Free</span>
+      <span id="balanceBadge" class="badge credits">⭐ 0 credits</span>
+      <span id="ownerBadge" class="badge owner hidden">OWNER</span>
+      <button id="logoutBtn" class="btn small" type="button">Log out</button>
+    </div>
+  </header>
+  <p class="whoami muted" id="whoami"></p>
+
+  <nav class="tabs main-tabs">
+    <button class="tab active" data-tab="clipper" type="button">Clipper</button>
+    <button class="tab" data-tab="history" type="button">My history</button>
+    <button class="tab hidden" data-tab="owner" id="ownerTabBtn" type="button">Owner panel</button>
+  </nav>
+
+  <!-- Clipper -->
+  <div id="tab-clipper" class="tabpage">
+    <div class="card">
+      <h2>1. Add your video</h2>
+      <div id="dropzone" class="dropzone">
+        <p>📁 Tap to choose a video, or drop it here</p>
+        <input type="file" id="fileInput" accept="video/*" hidden>
+      </div>
+      <video id="player" controls playsinline class="hidden"></video>
+      <p id="videoInfo" class="muted"></p>
+    </div>
+
+    <div class="card" id="findCard">
+      <h2>2. Find clips</h2>
+      <div class="grid">
+        <label>How to find
+          <select id="modeSelect">
+            <option value="loudest">🔊 Loudest moments (audio scan)</option>
+            <option value="chunks">✂️ In order (start to finish)</option>
+            <option value="spread">🎲 Spread out (samples)</option>
+            <option value="manual">🖐 Manual (use the buttons below)</option>
+          </select>
+        </label>
+        <label>Clip length (seconds)
+          <input type="number" id="clipLen" value="30" min="10" max="60">
+        </label>
+        <label>How many clips
+          <input type="number" id="clipCount" value="10" min="1" max="20">
+        </label>
+      </div>
+      <button id="findBtn" class="btn primary" type="button">Find clips</button>
+      <p id="findMsg" class="msg"></p>
+      <div class="manual-row">
+        <button id="setStartBtn" class="btn" type="button">⏱ Set start here</button>
+        <button id="setEndBtn" class="btn" type="button">⏱ Set end here</button>
+        <button id="addManualBtn" class="btn" type="button">➕ Add clip</button>
+        <span id="manualRange" class="muted">start: – · end: –</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>3. Export settings</h2>
+      <div class="grid">
+        <label>Format
+          <select id="formatSelect">
+            <option value="9:16">📱 Vertical 9:16 (blur fill)</option>
+            <option value="1:1">⬛ Square 1:1</option>
+            <option value="16:9">🖥 Wide 16:9</option>
+          </select>
+        </label>
+        <label>Quality
+          <select id="qualitySelect">
+            <option value="standard">Standard — 1 credit</option>
+            <option value="hd">HD — 3 credits</option>
+          </select>
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>4. Your clips</h2>
+      <div id="clipList"><p class="muted">No clips yet. Add a video and tap “Find clips”.</p></div>
+    </div>
+  </div>
+
+  <!-- History -->
+  <div id="tab-history" class="tabpage hidden">
+    <div class="card">
+      <h2>My exports</h2>
+      <div id="exportHistory"><p class="muted">Loading…</p></div>
+    </div>
+    <div class="card">
+      <h2>My credit history</h2>
+      <div id="ledgerHistory"><p class="muted">Loading…</p></div>
+    </div>
+  </div>
+
+  <!-- Owner -->
+  <div id="tab-owner" class="tabpage hidden">
+    <div class="card">
+      <h2>👑 Owner — plans</h2>
+      <div id="ownerPlans"></div>
+    </div>
+    <div class="card">
+      <h2>👑 Owner — users</h2>
+      <p class="muted">Customers pay you directly (GCash / Maya / cash). Add their credits here after they pay.</p>
+      <div id="ownerUsers"></div>
+    </div>
+  </div>
+
+  <p id="toast" class="toast hidden"></p>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>
