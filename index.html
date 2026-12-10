@@ -1679,6 +1679,24 @@ async function autoCaptionSchedule(clip, dur, onStatus, wantBins = false) {
   }
 }
 
+/* Export end/stall decision (pure, unit-tested): recording must run the
+   full clip, recover once from a stall, and never record a long frozen
+   tail. Returns 'finish' | 'recover' | 'wait'. */
+function exportWatchdogDecision(s) {
+  if (s.ended || s.playhead >= s.clipEnd - 0.05) return 'finish';
+  const stalledFor = s.nowMs - s.lastAdvanceAtMs;
+  if (s.recoverAtMs != null) {
+    // recovery already attempted: cap the frozen tail at ~1s more
+    return stalledFor > 2200 ? 'finish' : 'wait';
+  }
+  return stalledFor > 1200 ? 'recover' : 'wait';
+}
+/* A >5s clip that produced <50KB is truncated/broken (frozen or empty
+   recording) — treat as failure, never save it to Library as a good clip. */
+function isSuspiciousExportBlob(size, durSec) {
+  return !(size > 0) || (durSec > 5 && size < 50 * 1024);
+}
+
 async function exportClip(clip, index, btn, progress) {
   if (exporting) { toast('One export at a time — wait for the current export to finish.'); return; }
   const format = $('formatSelect').value;
@@ -1824,7 +1842,7 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
     const audioDest = audioCtx.createMediaStreamDestination();
     mediaSource.connect(audioDest);
 
-    const stream = canvas.captureStream(30);
+    const stream = canvas.captureStream(60); // 60fps export (user request); 30fps sources duplicate frames
     if (audioDest.stream.getAudioTracks().length) {
       stream.addTrack(audioDest.stream.getAudioTracks()[0]);
     }
@@ -1840,22 +1858,48 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
     const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: quality === 'hd' ? 10_000_000 : 5_000_000 });
     const chunks = [];
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
-    let watchdog = null, safetyTimer = null;
-    const cleanupTimers = () => { clearInterval(watchdog); clearTimeout(safetyTimer); };
+    let watchdog = null, safetyTimer = null, heartbeat = null, wakeLock = null;
+    let recording = false, finishing = false;
+    const releaseWakeLock = () => {
+      if (wakeLock) { wakeLock.release().catch(() => {}); wakeLock = null; }
+    };
+    const cleanupTimers = () => {
+      clearInterval(watchdog); clearTimeout(safetyTimer); clearInterval(heartbeat);
+      recording = false;
+      releaseWakeLock();
+    };
     rec.onstop = () => {
       cleanupTimers();
-      mediaSource.disconnect(audioDest);
+      try { mediaSource.disconnect(audioDest); } catch (e) { /* already gone */ }
       safePause().catch(() => {});
-      resolve(new Blob(chunks, { type: mime.split(';')[0] }));
+      const blob = new Blob(chunks, { type: mime.split(';')[0] });
+      if (isSuspiciousExportBlob(blob.size, dur)) {
+        const err = new Error('The export came out incomplete (file too small) — please try exporting again, and keep this tab open and the screen on while it renders.');
+        err.stage = 'recording';
+        reject(err);
+        return;
+      }
+      resolve(blob);
     };
     rec.onerror = () => {
       cleanupTimers();
-      mediaSource.disconnect(audioDest);
+      try { mediaSource.disconnect(audioDest); } catch (e) { /* already gone */ }
       const err = new Error('Recording error.');
       err.stage = 'recording';
       reject(err);
     };
-    const finish = () => { if (rec.state !== 'inactive') rec.stop(); };
+    /* Flush before stopping: requestData() + a brief delay so the final
+       chunk (and MP4 trailer / WebM cues) actually lands. Stopping cold
+       produced files that freeze/stop early in players. Idempotent. */
+    const finish = () => {
+      if (finishing || rec.state === 'inactive') return;
+      finishing = true;
+      try { rec.requestData(); } catch (e) { /* not supported everywhere */ }
+      setTimeout(() => {
+        cleanupTimers();
+        if (rec.state !== 'inactive') rec.stop();
+      }, 250);
+    };
 
     /* Blurred backdrop is pre-rendered to a tiny offscreen canvas and
        refreshed at most every ~100ms — a full-res blur redrawn every frame
@@ -1874,7 +1918,17 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
       bgCtx.restore();
     };
 
+    let lastDrawAt = 0;
     const draw = () => {
+      /* Driven by BOTH requestVideoFrameCallback and a 60fps interval
+         heartbeat (see begin()). rVFC/rAF stop firing when the video
+         stalls or the tab is hidden — with only those, the canvas stops
+         updating and the exported file freezes on the last frame while
+         audio keeps going. The heartbeat keeps frames flowing; this
+         throttle prevents double-draw cost when both fire. */
+      const nowMs = performance.now();
+      if (nowMs - lastDrawAt < 8) return; // ~half a 60fps frame: dedupe rVFC+heartbeat
+      lastDrawAt = nowMs;
       const t = player.currentTime - clip.start;
       ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
 
@@ -1886,16 +1940,16 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
       }
       let front = null;
       if (fullFrame) {
-        ctx.filter = videoFilter;
+        if (videoFilter !== 'none') ctx.filter = videoFilter;
         drawCover(ctx, player, W, H); // 9:16 full-frame / 16:9: centre-crop, no blur bars
-        ctx.filter = 'none';
+        if (videoFilter !== 'none') ctx.filter = 'none';
       } else {
         // blurred background fill (cached small backdrop, scaled up)
         refreshBackdrop(performance.now());
         ctx.drawImage(bgCanvas, 0, 0, W, H);
-        ctx.filter = videoFilter;
+        if (videoFilter !== 'none') ctx.filter = videoFilter;
         front = drawContain(ctx, player, W, H, format === '9:16' ? 0.55 : 0.8);
-        ctx.filter = 'none';
+        if (videoFilter !== 'none') ctx.filter = 'none';
       }
       ctx.restore();
 
@@ -1911,10 +1965,15 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
 
       const pct = Math.min(100, Math.round((t / dur) * 100));
       onProgress(Math.max(0, pct));
-      if (player.currentTime >= clip.end - 0.05 || player.ended) { finish(); return; }
-      // draw only on new video frames when supported (smoother, less jank)
-      if (player.requestVideoFrameCallback) player.requestVideoFrameCallback(draw);
-      else requestAnimationFrame(draw);
+      if (player.currentTime >= clip.end - 0.05 || player.ended) finish();
+      // NOTE: draw() does not reschedule itself. The heartbeat interval +
+      // rVFC loop in begin() drive it, so a stalled video or hidden tab
+      // can no longer freeze the recorded frames.
+    };
+    const rvfcLoop = () => {
+      if (!recording) return;
+      draw();
+      if (player.requestVideoFrameCallback) player.requestVideoFrameCallback(rvfcLoop);
     };
 
     let startAttempted = false;
@@ -1922,6 +1981,7 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
       if (startAttempted) return;
       startAttempted = true;
       try {
+        player.playbackRate = 1; // analysis capture may have sped it up
         await audioCtx.resume();
         // preload SFX before playback so scheduling is exact
         let whoosh = null, pop = null, ting = null;
@@ -1951,6 +2011,10 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
             throw e;
           }
         }
+        // Keep the screen on while rendering — screen-off/hidden tab is a
+        // prime cause of frozen exported frames. Best-effort only.
+        try { wakeLock = await navigator.wakeLock?.request('screen'); } catch (e) { wakeLock = null; }
+        recording = true;
         rec.start(250);
         if (sfxOn) {
           // anchor SFX to clip-relative time, correcting for playhead drift
@@ -1973,21 +2037,35 @@ async function renderClip(clip, format, quality, index, onProgress, onStatus, ho
           }
           if (pop) for (const w of sched) playSfx(pop, base + w.start, 0.07, audioDest); // word beats
         }
+        /* 60fps draw drivers: rVFC for frame-accurate draws PLUS a 60fps
+           interval heartbeat. The heartbeat keeps frames flowing into the
+           recorder even if rVFC/rAF stop (video stall, hidden tab, screen
+           dim) — the main cause of exported files freezing mid-playback
+           while audio continues. draw() throttles double-draws. */
         draw();
-        /* Stall watchdog: if the playhead stops advancing mid-export
-           (video "stopping"), nudge playback once; safety stop bounds it. */
-        let lastTime = player.currentTime, lastAdvanceAt = performance.now(), recovered = false;
+        heartbeat = setInterval(draw, 1000 / 60);
+        if (player.requestVideoFrameCallback) player.requestVideoFrameCallback(rvfcLoop);
+        /* Stall watchdog: recover once from a stalled playhead; if it
+           stays stalled, finish cleanly at the stall point instead of
+           recording a long frozen tail. Safety stop bounds everything. */
+        let lastTime = player.currentTime, lastAdvanceAt = performance.now(), recoverAt = null;
         watchdog = setInterval(() => {
-          if (rec.state === 'inactive') return;
-          if (player.currentTime >= clip.end - 0.05 || player.ended) { finish(); return; }
+          if (rec.state === 'inactive' || finishing) return;
           if (Math.abs(player.currentTime - lastTime) > 0.05) {
             lastTime = player.currentTime;
             lastAdvanceAt = performance.now();
-          } else if (!recovered && performance.now() - lastAdvanceAt > 2000) {
-            recovered = true;
-            safePlay().catch(() => { /* safety stop will end the export */ });
+            recoverAt = null;
           }
-        }, 500);
+          const decision = exportWatchdogDecision({
+            playhead: player.currentTime, clipEnd: clip.end, ended: player.ended,
+            nowMs: performance.now(), lastAdvanceAtMs: lastAdvanceAt, recoverAtMs: recoverAt
+          });
+          if (decision === 'finish') finish();
+          else if (decision === 'recover') {
+            recoverAt = performance.now();
+            safePlay().catch(() => { /* watchdog will finish at the stall point */ });
+          }
+        }, 250);
         safetyTimer = setTimeout(finish, (dur + 5) * 1000);
       } catch (e) {
         cleanupTimers();
