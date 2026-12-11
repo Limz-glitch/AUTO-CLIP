@@ -359,8 +359,12 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
   font-size:1.25rem;line-height:1;
 }
 .emoji-btn:active{transform:scale(.96)}
-#zanzgPresetBtn,#exportAllBtn,#downloadAllBtn{width:100%;margin-top:12px;min-height:54px}
+#zanzgPresetBtn,#limzPresetBtn,#exportAllBtn,#downloadAllBtn{width:100%;margin-top:12px;min-height:54px}
 #cancelBatchBtn{width:100%;margin-top:8px;min-height:50px}
+.batch-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.batch-row .btn{flex:1 1 160px;min-height:50px}
+.viral-score{margin-top:6px;font-size:.88rem;font-weight:700;color:#ffd166}
+.viral-score.weak{color:#ff8fa3}
 
 /* ---------- responsive ---------- */
 @media (max-width:480px){
@@ -387,6 +391,14 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
   .btn:hover,.dropzone.over{transform:none}
 }
 
+/* Forgot password / recovery panels */
+.link-btn{display:block;width:100%;min-height:48px;margin-top:8px;padding:12px;background:none;border:0;color:#d8d8de;font:inherit;font-size:.95rem;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.link-btn:hover{color:#fff}
+.link-btn:focus-visible{outline:2px solid #fff;outline-offset:2px;border-radius:10px}
+.auth-panel-title{margin:2px 0 6px;font-size:1.35rem}
+.auth-panel .muted{line-height:1.45}
+.auth-note{font-size:.88rem;margin-top:10px}
+
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
 </head>
@@ -408,7 +420,7 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
   </div>
 
   <div class="card auth-card">
-    <div class="tabs auth-tabs">
+    <div class="tabs auth-tabs" id="authTabs">
       <button id="tabLogin" class="tab active" type="button">Log in</button>
       <button id="tabRegister" class="tab" type="button">Register</button>
     </div>
@@ -421,6 +433,30 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
       </label>
       <button id="authSubmit" class="btn primary big" type="submit">Log in</button>
       <p id="authMsg" class="msg"></p>
+      <button id="forgotLink" class="link-btn" type="button">Forgot password?</button>
+    </form>
+    <form id="resetForm" class="auth-panel hidden">
+      <h2 class="auth-panel-title">Reset your password</h2>
+      <p class="muted">Enter your account email and we’ll send you a link to set a new password.</p>
+      <label>Email
+        <input type="email" id="resetEmail" required autocomplete="email" placeholder="you@email.com">
+      </label>
+      <button id="resetSubmit" class="btn primary big" type="submit">Send reset link</button>
+      <p id="resetMsg" class="msg"></p>
+      <p class="muted auth-note">Reset emails may take a minute to arrive.</p>
+      <button id="resetBack" class="link-btn" type="button">← Back to log in</button>
+    </form>
+    <form id="recoveryForm" class="auth-panel hidden">
+      <h2 class="auth-panel-title">Set new password</h2>
+      <p class="muted">Choose a new password for your account.</p>
+      <label>New password
+        <input type="password" id="newPassword" required minlength="6" autocomplete="new-password" placeholder="At least 6 characters">
+      </label>
+      <label>Confirm new password
+        <input type="password" id="confirmPassword" required minlength="6" autocomplete="new-password" placeholder="Repeat your new password">
+      </label>
+      <button id="recoverySubmit" class="btn primary big" type="submit">Save new password</button>
+      <p id="recoveryMsg" class="msg"></p>
     </form>
     <div class="plans-wrap">
       <p class="plans-title">Plans</p>
@@ -488,6 +524,7 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
         </label>
       </div>
       <button id="zanzgPresetBtn" class="btn" type="button">🔥 ZANZG preset — 20 clips · 30s · title only</button>
+      <button id="limzPresetBtn" class="btn" type="button">🔥 LIMZ V2 preset — 20 clips · 30s · title only · LIMZ_01 naming</button>
       <button id="findBtn" class="btn primary" type="button">⚡ Find clips</button>
       <p id="findMsg" class="msg"></p>
       <div class="manual-row">
@@ -563,6 +600,10 @@ tbody tr:hover td{background:rgba(255,255,255,.03)}
       <p id="restoredNote" class="msg hidden">↩️ Restored your saved clip list. Re-add the same video above to preview or export these clips.</p>
       <div id="clipList"><p class="muted">No clips yet. Add a video and tap “Find clips”.</p></div>
       <button id="exportAllBtn" class="btn primary" type="button">⬇ Export all clips</button>
+      <div class="batch-row">
+        <button id="exportBatch1Btn" class="btn" type="button">⬇ Export Batch 1 (1–10)</button>
+        <button id="exportBatch2Btn" class="btn" type="button">⬇ Export Batch 2 (11–20)</button>
+      </div>
       <button id="cancelBatchBtn" class="btn hidden" type="button">✕ Cancel batch</button>
       <p id="batchProgress" class="msg"></p>
       <p class="muted">Exports render in real time (a 30s clip takes ~30s) — keep this tab open and the screen on while exporting.</p>
@@ -629,6 +670,9 @@ let manualStart = null, manualEnd = null;
 let audioCtx = null, mediaSource = null, masterGain = null; // export/capture audio graph (created once per video element)
 let exporting = false;      // one export at a time; preview/find locked out meanwhile
 let finding = false;
+let limzMode = false;       // LIMZ V2 preset active -> LIMZ_01.. naming (cleared on manual settings change)
+let lastEnergies = null;    // cached 0.5s audio-energy windows for viral-score estimates
+let lastEnergiesKey = null; // file identity the cached energies belong to
 let pendingPlay = null;     // in-flight player.play() promise (pause must never interrupt it)
 const sfxBuffers = {};          // decoded SFX, filled lazily
 
@@ -781,12 +825,26 @@ async function api(path, opts = {}) {
 
 /* ================= auth ================= */
 let authMode = 'login';
+/* Password-recovery landing: Supabase redirects back with type=recovery in
+   the URL hash. Capture it now, before createClient consumes the hash.
+   While recoveryMode is on, the set-new-password panel takes precedence
+   over normal login/app routing (the recovery session must not drop the
+   user straight into the app with their old password still active). */
+let recoveryMode = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('type') === 'recovery';
+
+function showAuthPanel(panel) {
+  $('authTabs').classList.toggle('hidden', panel !== 'login');
+  $('authForm').classList.toggle('hidden', panel !== 'login');
+  $('resetForm').classList.toggle('hidden', panel !== 'reset');
+  $('recoveryForm').classList.toggle('hidden', panel !== 'recovery');
+}
 function setAuthMode(mode) {
   authMode = mode;
   $('tabLogin').classList.toggle('active', mode === 'login');
   $('tabRegister').classList.toggle('active', mode === 'register');
   $('authSubmit').textContent = mode === 'login' ? 'Log in' : 'Register';
   $('authPassword').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
+  $('forgotLink').classList.toggle('hidden', mode !== 'login');
   $('authMsg').textContent = '';
 }
 
@@ -803,19 +861,24 @@ async function initAuth() {
 
   const { data } = await sb.auth.getSession();
   session = data.session;
-  sb.auth.onAuthStateChange((_evt, s) => {
+  sb.auth.onAuthStateChange((evt, s) => {
     session = s;
+    if (evt === 'PASSWORD_RECOVERY') recoveryMode = true;
+    if (recoveryMode) { showAuth(); return; }
     if (s) enterApp(); else showAuth();
   });
-  if (session) enterApp(); else showAuth();
+  if (recoveryMode) showAuth();
+  else if (session) enterApp(); else showAuth();
 }
 
 function showAuth() {
   $('authView').classList.remove('hidden');
   $('appView').classList.add('hidden');
+  showAuthPanel(recoveryMode ? 'recovery' : 'login');
 }
 
 async function enterApp() {
+  if (recoveryMode) { showAuth(); return; }
   try {
     me = await api('/api/me');
   } catch (e) {
@@ -865,6 +928,75 @@ $('authForm').addEventListener('submit', async (e) => {
   } catch (err) {
     msg.className = 'msg err';
     msg.textContent = err.message;
+  }
+});
+/* Forgot password: request a reset email. The success message is the same
+   whether or not the account exists, so it never reveals registered emails. */
+$('forgotLink').addEventListener('click', () => {
+  $('resetEmail').value = $('authEmail').value.trim();
+  $('resetMsg').className = 'msg'; $('resetMsg').textContent = '';
+  showAuthPanel('reset');
+  $('resetEmail').focus();
+});
+$('resetBack').addEventListener('click', () => {
+  if ($('resetEmail').value.trim()) $('authEmail').value = $('resetEmail').value.trim();
+  setAuthMode('login');
+  showAuthPanel('login');
+});
+$('resetForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const email = $('resetEmail').value.trim();
+  const msg = $('resetMsg');
+  const btn = $('resetSubmit');
+  if (!sb) { msg.className = 'msg err'; msg.textContent = 'Still loading — try again in a second.'; return; }
+  btn.disabled = true;
+  msg.className = 'msg'; msg.textContent = 'Sending…';
+  try {
+    const { error } = await sb.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.origin + window.location.pathname
+    });
+    if (error) throw error;
+    msg.className = 'msg ok';
+    msg.textContent = 'If that email has an account, a reset link is on its way. Check your email for the reset link — check spam too. It may take a minute.';
+  } catch (err) {
+    msg.className = 'msg err';
+    msg.textContent = /rate|too many/i.test(err.message || '')
+      ? 'Too many reset emails requested. Wait a few minutes, then try again.'
+      : 'Could not send the reset link. Check your connection and try again. (' + err.message + ')';
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* Recovery landing: set the new password, then enter the app. */
+$('recoveryForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const password = $('newPassword').value;
+  const confirm = $('confirmPassword').value;
+  const msg = $('recoveryMsg');
+  const btn = $('recoverySubmit');
+  if (!sb) { msg.className = 'msg err'; msg.textContent = 'Still loading — try again in a second.'; return; }
+  if (password.length < 6) { msg.className = 'msg err'; msg.textContent = 'Password must be at least 6 characters.'; return; }
+  if (password !== confirm) { msg.className = 'msg err'; msg.textContent = 'Passwords do not match. Try again.'; return; }
+  btn.disabled = true;
+  msg.className = 'msg'; msg.textContent = 'Saving…';
+  try {
+    const { error } = await sb.auth.updateUser({ password });
+    if (error) throw error;
+    $('newPassword').value = ''; $('confirmPassword').value = '';
+    recoveryMode = false;
+    history.replaceState(null, '', window.location.pathname + window.location.search);
+    msg.className = 'msg ok';
+    msg.textContent = 'Password updated! Taking you into the app…';
+    const { data } = await sb.auth.getSession();
+    session = data.session;
+    if (session) enterApp();
+    else { setAuthMode('login'); showAuthPanel('login'); }
+  } catch (err) {
+    msg.className = 'msg err';
+    msg.textContent = 'Could not update your password. The reset link may have expired — request a new one from “Forgot password?”. (' + err.message + ')';
+  } finally {
+    btn.disabled = false;
   }
 });
 $('logoutBtn').addEventListener('click', async () => { await sb.auth.signOut(); });
@@ -1245,6 +1377,83 @@ function scoreWindow(energies, start, len) {
   return n ? s / n : 0;
 }
 
+/* Viral score ESTIMATE per clip from 0.5s audio-energy windows: overall
+   energy vs the other clips, hook energy in the first 3s, and peak energy.
+   This is a loudness-based hint only — NOT a prediction of views.
+   Returns an array aligned with clipList: null (no analysis) or
+   { score: 1-10, weak: boolean }. */
+// [pure-viral-start]
+function viralScores(clipList, energies) {
+  if (!Array.isArray(clipList) || !clipList.length) return [];
+  if (!Array.isArray(energies) || !energies.length) return clipList.map(() => null);
+  const stats = clipList.map(clip => {
+    const start = Number(clip.start) || 0, end = Number(clip.end) || 0;
+    let sum = 0, n = 0, hookSum = 0, hookN = 0, peak = 0;
+    for (const w of energies) {
+      if (w.t >= start && w.t < end) {
+        sum += w.e; n++;
+        if (w.e > peak) peak = w.e;
+        if (w.t < start + 3) { hookSum += w.e; hookN++; }
+      }
+    }
+    if (!n) return null;
+    return { avg: sum / n, hook: hookN ? hookSum / hookN : sum / n, peak };
+  });
+  const valid = stats.filter(Boolean);
+  if (!valid.length) return clipList.map(() => null);
+  const maxAvg = Math.max(...valid.map(s => s.avg));
+  const maxHook = Math.max(...valid.map(s => s.hook));
+  const maxPeak = Math.max(...valid.map(s => s.peak));
+  if (!(maxAvg > 0) || !(maxHook > 0) || !(maxPeak > 0)) return clipList.map(() => null);
+  return stats.map(s => {
+    if (!s) return null;
+    const rel = 0.5 * (s.avg / maxAvg) + 0.35 * (s.hook / maxHook) + 0.15 * (s.peak / maxPeak);
+    const score = Math.max(1, Math.min(10, Math.round(1 + 9 * rel)));
+    return { score, weak: score <= 3 };
+  });
+}
+// [pure-viral-end]
+
+function energiesFileKey() {
+  return videoFile ? `${videoFile.name}|${videoFile.size}|${videoFile.lastModified || 0}` : null;
+}
+function cachedEnergies() {
+  return (lastEnergies && lastEnergiesKey && lastEnergiesKey === energiesFileKey())
+    ? lastEnergies : null;
+}
+/* Fill in viral-score hints in place (never re-renders cards, so title
+   typing is never disturbed). */
+function updateViralScoreHints() {
+  const scores = viralScores(clips, cachedEnergies());
+  document.querySelectorAll('.viral-score').forEach(el => {
+    const s = scores[Number(el.dataset.scoreIdx)];
+    if (!s) { el.textContent = ''; el.classList.add('hidden'); return; }
+    el.classList.remove('hidden');
+    el.classList.toggle('weak', s.weak);
+    el.textContent = `🔥 Viral score (estimate): ${s.score}/10` +
+      (s.weak ? ' · ⚠️ weak moment' : '');
+  });
+}
+/* After Find clips, make sure energy windows exist for score hints when
+   the source is safe to decode. Background only — never blocks export,
+   never runs during an export, and silently gives up on any failure. */
+let energiesLoading = false;
+async function ensureEnergiesForScores() {
+  if (energiesLoading || exporting || !videoFile || cachedEnergies()) return;
+  if (!canWholeFileDecode(8000)) return; // long/large source: no whole-file decode
+  energiesLoading = true;
+  const key = energiesFileKey();
+  try {
+    const energies = await audioEnergies();
+    if (key === energiesFileKey()) {
+      lastEnergies = energies;
+      lastEnergiesKey = key;
+      updateViralScoreHints();
+    }
+  } catch (e) { /* score hints are optional */ }
+  finally { energiesLoading = false; }
+}
+
 /* Pure clip-start computation for every find mode/length. Guarantees:
    no duplicate starts, no start at/after the end, and a single [0] clip
    when the source is shorter than the requested clip length. */
@@ -1319,6 +1528,8 @@ $('findBtn').addEventListener('click', async () => {
     } else if (mode === 'loudest') {
       msg.textContent = 'Scanning audio… this can take a few seconds.';
       const energies = await audioEnergies();
+      lastEnergies = energies; // reuse for viral-score estimates
+      lastEnergiesKey = energiesFileKey();
       starts = computeStarts('loudest', len, count, dur, energies);
       msg.textContent = '';
     } else {
@@ -1336,13 +1547,18 @@ $('findBtn').addEventListener('click', async () => {
   if (!found.length) { toast('No clips found — try a shorter clip length.'); return; }
   clips = found;
   renderClips();
+  ensureEnergiesForScores(); // background: fills viral-score hints when ready
   toast(`${clips.length} clips found. Edit the titles, then export.`);
 });
 
 /* ZANZG METHOD preset: 20 clips, 30s, Layout B blur-fill, title only
    (no subtitles), Hype SFX, colour-pair title. User can change anything
-   after; switch Format to Split screen for Layout A. */
-function applyZanzgPreset() {
+   after; switch Format to Split screen for Layout A.
+   LIMZ METHOD V2 preset: same upgraded base + filter None and LIMZ_01..
+   file naming while active. Any manual settings change turns LIMZ naming
+   off (see initWorkStatePersistence). Export stays 60fps per the owner's
+   app instruction; the method's 30fps spec is for manual clipping jobs. */
+function applyMethodPreset() {
   $('formatSelect').value = '9:16';
   $('captionsToggle').checked = false;
   $('sfxStyle').value = 'hype';
@@ -1350,10 +1566,27 @@ function applyZanzgPreset() {
   $('fxToggle').checked = true;
   $('clipLen').value = 30;
   $('clipCount').value = 20;
+}
+function applyZanzgPreset() {
+  applyMethodPreset();
+  limzMode = false;
   saveWorkState();
   toast('🔥 ZANZG preset applied — Layout B blur-fill, title only (no subtitles), 20 clips × 30s, Hype SFX. Switch Format to Split screen for Layout A.', 7000);
 }
 $('zanzgPresetBtn')?.addEventListener('click', applyZanzgPreset);
+function applyLimzPreset() {
+  applyMethodPreset();
+  $('filterSelect').value = 'none';
+  limzMode = true;
+  saveWorkState();
+  toast('🔥 LIMZ V2 preset applied — Layout B blur-fill, title only (no subtitles), 20 clips × 30s, Hype SFX, files named LIMZ_01, LIMZ_02… Export Batch 1 (1–10) first, check, then Batch 2. Switch Format to Split screen for Layout A.', 8000);
+}
+$('limzPresetBtn')?.addEventListener('click', applyLimzPreset);
+/* Export/download file base name for a clip position. LIMZ V2 mode uses
+   the method naming (LIMZ_01..LIMZ_20); normal exports keep clip_01.. */
+function clipFileBase(index) {
+  return `${limzMode ? 'LIMZ' : 'clip'}_${String(index + 1).padStart(2, '0')}`;
+}
 
 $('modeSelect').addEventListener('change', () => {
   const msg = $('findMsg');
@@ -1387,6 +1620,7 @@ $('addManualBtn').addEventListener('click', () => {
   if (end - start < 1) { toast('That range is outside the video — set start/end again.'); return; }
   clips.push({ start: Math.round(start * 10) / 10, end: Math.round(end * 10) / 10, title: '', caption: '' });
   renderClips();
+  ensureEnergiesForScores();
 });
 
 /* ================= clip list + export ================= */
@@ -1401,6 +1635,7 @@ function renderClips() {
     div.className = 'clip';
     div.innerHTML = `
       <div class="times">${fmtTime(clip.start)} → ${fmtTime(clip.end)} · ${Math.round(clip.end - clip.start)}s</div>
+      <div class="viral-score hidden" data-score-idx="${i}"></div>
       <input class="title" type="text" value="${esc(clip.title)}" maxlength="60" placeholder="Title (on-screen text)" aria-label="Clip title">
       <div class="emoji-row" aria-label="Add emoji to title">${TITLE_EMOJIS.map(e =>
         `<button class="emoji-btn" data-emoji="${e}" type="button" aria-label="Add ${e} to title">${e}</button>`).join('')}</div>
@@ -1441,6 +1676,7 @@ function renderClips() {
     });
     box.appendChild(div);
   });
+  updateViralScoreHints();
 }
 
 function exportDims(format, quality) {
@@ -1983,9 +2219,10 @@ async function exportClip(clip, index, btn, progress, opts = {}) {
     });
 
     const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+    const fileBase = clipFileBase(index); // LIMZ_01.. in LIMZ V2 mode
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `clip_${String(index + 1).padStart(2, '0')}.${ext}`;
+    a.download = `${fileBase}.${ext}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     let libraryMsg = ' Saved to 📚 Library.';
@@ -1993,6 +2230,7 @@ async function exportClip(clip, index, btn, progress, opts = {}) {
     try {
       await saveClipToLibrary({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        name: limzMode ? fileBase : '', // LIMZ_01.. naming in Library + ZIP
         title: (effClip.title || '').trim(),
         createdAt: Date.now(),
         format, quality,
@@ -2005,7 +2243,7 @@ async function exportClip(clip, index, btn, progress, opts = {}) {
       libraryFailed = true;
       libraryMsg = ' ⚠️ Library save failed (browser storage full?) — your download still saved.';
     }
-    toast(`Clip ${index + 1} exported.${libraryMsg} ${spend.balance} credits left.`, libraryFailed ? 8000 : 4000);
+    toast(`${limzMode ? fileBase : `Clip ${index + 1}`} exported.${libraryMsg} ${spend.balance} credits left.`, libraryFailed ? 8000 : 4000);
     return { ok: true, exportId };
   } catch (err) {
     // Failures before recording started never spent credits (spend happens
@@ -2035,39 +2273,49 @@ async function exportClip(clip, index, btn, progress, opts = {}) {
   }
 }
 
-/* Export All: sequential batch with current settings. Each clip spends
-   credits on recording start as usual; a failed clip is reported and the
-   batch continues, stopping immediately only on insufficient credits.
-   User can cancel between clips. Rendering is realtime-bound. */
+/* Batch export (Export All + LIMZ Batch 1/2): sequential with current
+   settings. Each clip spends credits on recording start as usual; a failed
+   clip is reported and the batch continues, stopping immediately only on
+   insufficient credits. User can cancel between clips. Rendering is
+   realtime-bound. Indices are global clip positions, so LIMZ naming and
+   card buttons stay correct for Batch 2 (11-20). */
 let batchCancelRequested = false;
-async function exportAllClips() {
+async function exportClipBatch(indices, label, activeBtn) {
   if (exporting) { toast('One export at a time — wait for the current export to finish.'); return; }
   if (!clips.length) { toast('No clips yet — find clips first (step 2).'); return; }
+  const todo = indices.filter(i => i >= 0 && i < clips.length);
+  if (!todo.length) {
+    toast(`${label}: no clips in that range yet — find clips first (step 2).`, 7000);
+    return;
+  }
   if (!videoFile || !Number.isFinite(player.duration) || player.duration <= 0) {
     toast('Re-add the same video above (step 1) before exporting.', 7000);
     return;
   }
   const list = clips.slice();
-  const btn = $('exportAllBtn'), cancelBtn = $('cancelBatchBtn'), prog = $('batchProgress');
+  const batchBtns = [$('exportAllBtn'), $('exportBatch1Btn'), $('exportBatch2Btn')].filter(Boolean);
+  const cancelBtn = $('cancelBatchBtn'), prog = $('batchProgress');
+  const btnLabels = batchBtns.map(b => b.textContent);
   exporting = true;
   batchCancelRequested = false;
   updateVideoReadyUI();
   document.querySelectorAll('[data-act="preview"], [data-act="export"]')
     .forEach(b => { b.disabled = true; });
-  if (btn) { btn.disabled = true; }
+  batchBtns.forEach(b => { b.disabled = true; });
   if (cancelBtn) { cancelBtn.classList.remove('hidden'); cancelBtn.disabled = false; cancelBtn.textContent = '✕ Cancel batch'; }
   const done = [], failed = [];
   let cancelled = false, stoppedForCredits = false;
   try {
     await acquireExportWakeLock(); // held across the whole batch prep+render
-    for (let i = 0; i < list.length; i++) {
+    for (let k = 0; k < todo.length; k++) {
       if (batchCancelRequested) { cancelled = true; break; }
-      const label = `Exporting ${i + 1}/${list.length}…`;
-      if (prog) prog.textContent = label;
-      if (btn) btn.textContent = `⏳ ${label}`;
+      const i = todo[k];
+      const status = `${label}: exporting ${k + 1}/${todo.length} (clip ${i + 1})…`;
+      if (prog) prog.textContent = status;
+      if (activeBtn) activeBtn.textContent = `⏳ ${status}`;
       await waitUntilVisible((st) => { if (prog) prog.textContent = st; });
       await yieldMainThread();
-      const cardBtn = document.querySelectorAll('[data-act="export"]')[i] || btn;
+      const cardBtn = document.querySelectorAll('[data-act="export"]')[i] || activeBtn;
       const cardProg = document.querySelectorAll('.clip progress')[i] || document.createElement('progress');
       const result = await exportClip(list[i], i, cardBtn, cardProg, { batch: true });
       if (result?.ok) done.push(i + 1);
@@ -2081,20 +2329,32 @@ async function exportAllClips() {
     exporting = false;
     releaseExportWakeLock();
     if (cancelBtn) cancelBtn.classList.add('hidden');
-    if (btn) { btn.disabled = false; btn.textContent = '⬇ Export all clips'; }
+    batchBtns.forEach((b, j) => { b.disabled = false; b.textContent = btnLabels[j]; });
     if (prog) prog.textContent = '';
     renderClips();
     updateVideoReadyUI();
     loadHistory();
     loadLibrary().catch(() => {});
   }
-  const parts = [`Export all ${cancelled ? 'cancelled' : 'done'}: ${done.length}/${list.length} exported.`];
+  const parts = [`${label} ${cancelled ? 'cancelled' : 'done'}: ${done.length}/${todo.length} exported.`];
   if (stoppedForCredits) parts.push('Stopped: not enough credits for the next clip.');
   if (failed.length) parts.push('Failed: ' + failed.map(f => `#${f.n} (${f.error})`).join(', ') + '.');
   if (done.length) parts.push('Saved to 📚 Library.');
   toast(parts.join(' '), 12000);
 }
+function exportAllClips() {
+  exportClipBatch(clips.map((_, i) => i), 'Export all', $('exportAllBtn'));
+}
+/* LIMZ METHOD V2 batches: render Batch 1 (1-10), stop and check, then
+   Batch 2 (11-20) — mirrors the method's approval workflow. */
+function exportLimzBatch(batchNum) {
+  const from = (batchNum - 1) * 10;
+  const indices = Array.from({ length: 10 }, (_, k) => from + k);
+  exportClipBatch(indices, `Batch ${batchNum}`, $(batchNum === 1 ? 'exportBatch1Btn' : 'exportBatch2Btn'));
+}
 $('exportAllBtn')?.addEventListener('click', exportAllClips);
+$('exportBatch1Btn')?.addEventListener('click', () => exportLimzBatch(1));
+$('exportBatch2Btn')?.addEventListener('click', () => exportLimzBatch(2));
 $('cancelBatchBtn')?.addEventListener('click', (e) => {
   batchCancelRequested = true;
   e.currentTarget.disabled = true;
@@ -2603,7 +2863,8 @@ function collectSettings() {
     textStyle: $('textStyle').value,
     facecamPos: $('facecamPos')?.value,
     fx: $('fxToggle').checked,
-    captions: $('captionsToggle').checked
+    captions: $('captionsToggle').checked,
+    limz: limzMode
   };
 }
 function setSelectValue(id, value) {
@@ -2624,6 +2885,7 @@ function applySettings(st) {
   if (Number.isFinite(count) && count > 0) $('clipCount').value = Math.min(20, Math.max(1, count));
   if (typeof st.fx === 'boolean') $('fxToggle').checked = st.fx;
   if (typeof st.captions === 'boolean') $('captionsToggle').checked = st.captions;
+  limzMode = st.limz === true;
 }
 function saveWorkState() {
   try {
@@ -2652,8 +2914,10 @@ function initWorkStatePersistence() {
     .forEach(id => {
       const el = $(id);
       if (!el) return;
-      el.addEventListener('change', saveWorkState);
-      el.addEventListener('input', scheduleSaveWorkState);
+      // A manual settings change ends LIMZ V2 naming (preset sets values
+      // programmatically, which does not fire change/input events).
+      el.addEventListener('change', () => { limzMode = false; saveWorkState(); });
+      el.addEventListener('input', () => { limzMode = false; scheduleSaveWorkState(); });
     });
   $('clearClipsBtn')?.addEventListener('click', () => {
     clips = [];
@@ -2716,6 +2980,8 @@ async function deleteLibraryClip(id) {
 }
 function libraryFilename(rec) {
   const ext = (rec.mime || '').includes('mp4') ? 'mp4' : 'webm';
+  // LIMZ V2 exports keep their method name (LIMZ_01.mp4...) in Library + ZIP
+  if (rec.name && /^LIMZ_\d+$/.test(rec.name)) return `${rec.name}.${ext}`;
   const base = (rec.title || 'clip').trim().toLowerCase()
     .replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'clip';
   return `${base}.${ext}`;
@@ -2838,7 +3104,7 @@ async function loadLibrary() {
       const when = rec.createdAt ? new Date(rec.createdAt).toLocaleString() : '';
       const fmt = String(rec.format || '').replace('-full', ' full-frame');
       div.innerHTML = `
-        <div class="lib-title">${esc(rec.title || 'Untitled clip')}</div>
+        <div class="lib-title">${esc(rec.name ? (rec.title ? `${rec.name} · ${rec.title}` : rec.name) : (rec.title || 'Untitled clip'))}</div>
         <div class="lib-meta">${esc(when)} · ${esc(fmt)} · ${rec.quality === 'hd' ? 'HD 1080p' : 'Standard'} · ${formatBytes(rec.size || rec.blob?.size || 0)}</div>
         <div class="row">
           <button class="btn small" data-act="preview" type="button">▶ Preview</button>
